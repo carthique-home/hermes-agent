@@ -1629,6 +1629,11 @@ def _turn_without_loop(agent: Any, s: _LoopState, block_message: str) -> Optiona
     if block_message:
         s.final_response, s._turn_exit_reason = block_message, PRE_LLM_BLOCK_EXIT_REASON
         return _finalize_from_state(agent, s)
+    from agent.external_runtime import is_runtime_bound, run_external_runtime_turn
+    if is_runtime_bound(agent):
+        # A profile whose turns run on an external agent (agent/external_runtime_provider.py).
+        return run_external_runtime_turn(agent, user_message=s.user_message, messages=s.messages,
+                                         current_turn_user_idx=s.current_turn_user_idx, turn_id=s.turn_id)
     return _codex_app_server_turn(agent, s) if agent.api_mode == "codex_app_server" else None
 
 
@@ -1691,6 +1696,9 @@ def _run_conversation_turn(
     # in-place boundary would make a later uncompressed result look compacted.
     agent._last_compaction_in_place = agent._last_compression_attempt_recorded = False
     agent._last_compression_attempt_in_place = None
+    # A profile bound to an external runtime: Hermes-side compression and review do not apply.
+    from agent.external_runtime import bind_profile_runtime
+    bind_profile_runtime(agent)
     begin_fast_mode_turn(agent, conversation_history)
 
     # Adopt ~/.hermes/.env credential/base-url edits made since the last turn — a

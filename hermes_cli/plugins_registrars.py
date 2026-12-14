@@ -90,6 +90,12 @@ _SCOPED_PROVIDER_REGISTRARS: tuple[tuple[str, str, str, str, str, str, dict[str,
      "``delegation.backend``. It decides each ``delegate_task`` task's route (model/provider or a Hermes "
      "profile) and may add per-task schema parameters; core keeps the subagent lifecycle.",
      {"normalize": "lower"}),
+    ("register_external_runtime_provider", "external_runtime_provider", "agent.external_runtime_registry",
+     "agent.external_runtime_provider:ExternalRuntimeProvider", "external runtime provider",
+     "Register an :class:`agent.external_runtime_provider.ExternalRuntimeProvider`; ``provider.name`` is matched "
+     "by a profile's ``external_runtime.provider``. Such a profile's turns run on that external agent; core "
+     "keeps the session, transcript, Bot Mode identity, streaming, approvals and interrupts. In-process only.",
+     {"normalize": "lower", "article": "an"}),
 )
 
 _NAME_NORMALIZERS: dict[Optional[str], Optional[Callable[[str], str]]] = {

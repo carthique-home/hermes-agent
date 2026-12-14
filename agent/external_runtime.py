@@ -1,0 +1,370 @@
+"""Run a profile's turn on an external external runtime (``agent/external_runtime_provider.py``).
+
+``bind_profile_runtime`` runs at the start of every turn: when the active profile's config carries an
+``external_runtime`` section the agent is bound to it (``api_mode`` = ``external_runtime``, and Hermes-side
+compression and background review off — the external agent owns its own context). The conversation
+loop then hands the turn to :func:`run_external_runtime_turn` before any model call, the same place the
+codex app-server runtime takes its turns.
+
+Around the provider's turn, core keeps what it keeps for every turn: the user's row is already in
+the transcript, the provider's rows are appended and flushed to the session DB, streaming reaches
+every surface through the agent's own callbacks, and permissions go through Hermes's approval gate.
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+from typing import Any, Mapping, Optional
+
+from agent.external_runtime_provider import ExternalRuntimeProvider, RuntimeHost, RuntimeTurnRequest, RuntimeTurnResult
+from agent.external_runtime_registry import EXTERNAL_RUNTIME_API_MODE, configured_provider_name, runtime_section
+
+logger = logging.getLogger(__name__)
+
+#: ``sessions.model_config`` key of a runtime's per-session state: ``{"provider": name, "state": {...}}``.
+RUNTIME_STATE_MODEL_CONFIG_KEY = "external_runtime_state"
+
+
+def _call_guarded(fn: Any, fail_msg: str, *args: Any, **kwargs: Any) -> None:
+    """A display hook that raises must never tear down the turn."""
+    if fn is None:
+        return
+    try:
+        fn(*args, **kwargs)
+    except Exception:
+        logger.debug(fail_msg, exc_info=True)
+
+
+# ── binding ──────────────────────────────────────────────────────────────────
+
+
+def bind_profile_runtime(agent: Any, config: Mapping[str, Any] | None = None) -> Optional[Mapping[str, Any]]:
+    """Bind ``agent`` to its profile's ``external_runtime`` section, or unbind it; returns the section.
+
+    Read per turn, so a profile that gains or loses the section takes effect on its next turn
+    without a gateway restart. ``config`` is for tests; otherwise the active profile's config."""
+    if config is None:
+        try:
+            from hermes_cli.config import load_config_readonly
+
+            config = load_config_readonly() or {}
+        except Exception:
+            logger.debug("external_runtime: config unreadable; leaving the agent as it is", exc_info=True)
+            return getattr(agent, "_external_runtime", None)
+    section = runtime_section(config)
+    previous = getattr(agent, "_external_runtime", None)
+    if section is None:
+        if previous is not None:
+            # The profile dropped its runtime: restore what binding switched off.
+            saved = getattr(agent, "_external_runtime_saved", {}) or {}
+            for attr, value in saved.items():
+                setattr(agent, attr, value)
+            agent._external_runtime = None
+            agent._external_runtime_saved = {}
+        return None
+    if previous is None:
+        agent._external_runtime_saved = {
+            attr: getattr(agent, attr, None) for attr in ("api_mode", "compression_enabled", "skip_background_review")}
+    agent._external_runtime = dict(section)
+    agent.api_mode = EXTERNAL_RUNTIME_API_MODE
+    agent.compression_enabled = False
+    agent.skip_background_review = True
+    return section
+
+
+def is_runtime_bound(agent: Any) -> bool:
+    return getattr(agent, "_external_runtime", None) is not None
+
+
+# ── the live session, as a provider sees it ──────────────────────────────────
+
+
+class _ExternalRuntimeHost(RuntimeHost):
+    """``RuntimeHost`` over a live AIAgent: the same callbacks the codex runtime drives."""
+
+    def __init__(self, agent: Any, provider_name: str) -> None:
+        self._agent = agent
+        self._provider = provider_name
+        self._lock = threading.Lock()
+        self._state: Optional[dict[str, Any]] = None
+        self._state_changed = False
+
+    def emit_text(self, delta: str) -> None:
+        if isinstance(delta, str) and delta:
+            _call_guarded(getattr(self._agent, "_touch_activity", None), "_touch_activity raised",
+                          f"external runtime {self._provider}: text")
+            _call_guarded(getattr(self._agent, "_fire_stream_delta", None), "_fire_stream_delta raised", delta)
+
+    def emit_tool(self, tool_id: str, title: str, status: str, *, detail: str = "") -> None:
+        name = str(title or "tool")[:200]
+        _call_guarded(getattr(self._agent, "_touch_activity", None), "_touch_activity raised",
+                      f"external runtime {self._provider}: tool {status}")
+        if status == "started":
+            _call_guarded(getattr(self._agent, "tool_progress_callback", None), "tool_progress_callback raised",
+                          "tool.started", name, detail or None, {})
+            _call_guarded(getattr(self._agent, "tool_start_callback", None), "tool_start_callback raised",
+                          tool_id, name, {})
+        elif status in ("completed", "failed"):
+            _call_guarded(getattr(self._agent, "tool_progress_callback", None), "tool_progress_callback raised",
+                          "tool.completed", name, None, None, duration=None, is_error=status == "failed",
+                          result=detail)
+            _call_guarded(getattr(self._agent, "tool_complete_callback", None), "tool_complete_callback raised",
+                          tool_id, name, {}, detail)
+
+    def emit_interim(self, text: str) -> None:
+        if isinstance(text, str) and text.strip() and getattr(self._agent, "show_commentary", True):
+            _call_guarded(getattr(self._agent, "_emit_interim_assistant_message", None),
+                          "_emit_interim_assistant_message raised", {"role": "assistant", "content": text})
+
+    def request_approval(self, tool: str, reason: str, rule_key: str) -> bool:
+        try:
+            from approval.gate import request_tool_approval
+
+            return bool(request_tool_approval(tool, reason, rule_key=rule_key).get("approved"))
+        except Exception:
+            logger.warning("external runtime %s: approval gate failed; refusing", self._provider, exc_info=True)
+            return False
+
+    def interrupted(self) -> bool:
+        return bool(getattr(self._agent, "_interrupt_requested", False))
+
+    def session_state(self) -> dict[str, Any]:
+        with self._lock:
+            if self._state is None:
+                self._state = _read_runtime_state(self._agent, self._provider)
+            return dict(self._state)
+
+    def set_session_state(self, state: Optional[Mapping[str, Any]]) -> None:
+        with self._lock:
+            self._state = dict(state) if state else {}
+            self._state_changed = True
+
+    def pending_state(self) -> tuple[bool, dict[str, Any]]:
+        with self._lock:
+            return self._state_changed, dict(self._state or {})
+
+
+def _session_store(agent: Any) -> Any:
+    from agent.agent_init_session import agent_interface
+
+    return agent_interface(agent)
+
+
+def _read_runtime_state(agent: Any, provider: str) -> dict[str, Any]:
+    db, session_id = getattr(agent, "_session_db", None), getattr(agent, "session_id", None)
+    if db is None or not session_id:
+        return {}
+    try:
+        store = _session_store(agent)
+        getter = store.sessions.get_model_config_value if store is not None else db.get_session_model_config_value
+        value = getter(session_id, RUNTIME_STATE_MODEL_CONFIG_KEY)
+    except Exception:
+        logger.debug("external runtime state unreadable (session=%s)", session_id, exc_info=True)
+        return {}
+    if isinstance(value, Mapping) and value.get("provider") == provider and isinstance(value.get("state"), Mapping):
+        return dict(value["state"])
+    return {}
+
+
+def _write_runtime_state(agent: Any, provider: str, state: dict[str, Any]) -> None:
+    db, session_id = getattr(agent, "_session_db", None), getattr(agent, "session_id", None)
+    if db is None or not session_id:
+        return
+    try:
+        store = _session_store(agent)
+        patcher = store.sessions.patch_model_config if store is not None else db.patch_session_model_config
+        patcher(session_id, {RUNTIME_STATE_MODEL_CONFIG_KEY: {"provider": provider, "state": state} if state else None})
+    except Exception:
+        logger.warning("external runtime state could not be stored (session=%s)", session_id, exc_info=True)
+
+
+# ── the turn ─────────────────────────────────────────────────────────────────
+
+
+def _text_of(user_message: Any) -> str:
+    """The text of the user's turn (list content keeps its text parts)."""
+    if isinstance(user_message, str):
+        return user_message
+    if isinstance(user_message, list):
+        return "\n".join(str(p.get("text") or "") for p in user_message
+                         if isinstance(p, Mapping) and p.get("type") in ("text", "input_text")).strip()
+    return str(user_message or "")
+
+
+def _prior_history(messages: list[dict[str, Any]], current_idx: Any) -> list[dict[str, str]]:
+    end = current_idx if isinstance(current_idx, int) and 0 <= current_idx <= len(messages) else len(messages)
+    rows = []
+    for m in messages[:end]:
+        role, content = m.get("role"), m.get("content")
+        if role in ("user", "assistant") and isinstance(content, str) and content.strip():
+            rows.append({"role": role, "content": content})
+    return rows
+
+
+def _session_title(agent: Any) -> str:
+    title = str(getattr(agent, "_session_title_hint", "") or "").strip()
+    if title:
+        return title
+    db, session_id = getattr(agent, "_session_db", None), getattr(agent, "session_id", None)
+    if not (db and session_id):
+        return ""
+    try:
+        store = _session_store(agent)
+        return str((store.sessions.get_title(session_id) if store is not None
+                    else db.get_session_title(session_id)) or "").strip()
+    except Exception:
+        return ""
+
+
+def _bot_protocol(agent: Any) -> str:
+    """Bot Mode's protocol, in exactly the sessions the system prompt would carry it (the canonical Bot Chat)."""
+    try:
+        from agent.system_prompt import _agent_home
+        from bots.roster_probe import BOT_CHAT_TITLE, get_bot_mode_protocol_section
+
+        if _session_title(agent) != BOT_CHAT_TITLE:
+            return ""
+        return get_bot_mode_protocol_section(_agent_home(agent)) or ""
+    except Exception:
+        logger.debug("external runtime: bot protocol unavailable", exc_info=True)
+        return ""
+
+
+def _profile_name(agent: Any) -> str:
+    try:
+        from agent.system_prompt import _agent_home
+        from hermes_constants import profile_layout_name
+
+        home = _agent_home(agent)
+        return (profile_layout_name(home) if home is not None else None) or "default"
+    except Exception:
+        return "default"
+
+
+def _resolve_provider(section: Mapping[str, Any]) -> tuple[Optional[ExternalRuntimeProvider], str]:
+    """(provider, "") or (None, why the turn cannot run)."""
+    from agent import external_runtime_registry as registry
+
+    name = configured_provider_name(section)
+    if not name:
+        return None, "This profile's external_runtime section names no provider."
+    provider = registry.get_provider(name)
+    if provider is None:
+        return None, (f"External runtime '{name}' is not available: no plugin registered it in this profile. "
+                      "This profile's turns run only on that runtime, so nothing was run.")
+    try:
+        available = bool(provider.is_available())
+    except Exception as exc:
+        available, why = False, str(exc)
+    else:
+        why = ""
+    if not available:
+        return None, f"External runtime '{name}' reports unavailable{f': {why}' if why else ''}; nothing was run."
+    try:
+        refusal = provider.validate_settings(section)
+    except Exception as exc:
+        refusal = f"its settings could not be checked: {exc}"
+    if refusal:
+        return None, f"External runtime '{name}' cannot run this profile: {refusal}"
+    return provider, ""
+
+
+def _redact_row(message: dict[str, Any]) -> None:
+    if message.get("role") != "assistant":
+        return
+    try:
+        from agent.reasoning_summaries import redact_reasoning_fields
+        from agent.redact_phone_policy import redact_assistant_reply
+
+        if isinstance(message.get("content"), str) and message["content"]:
+            message["content"] = redact_assistant_reply(message["content"])
+        redact_reasoning_fields(message)
+    except Exception:
+        logger.debug("external runtime: redaction skipped", exc_info=True)
+
+
+def _persist(agent: Any, rows: list[dict[str, Any]], messages: list[dict[str, Any]]) -> bool:
+    """Append the runtime's rows and flush them; True when they are durable in the session DB."""
+    from agent.message_metadata import append_message
+
+    for row in rows:
+        _redact_row(row)
+        append_message(messages, row)
+    if getattr(agent, "_session_db", None) is None:
+        return False
+    try:
+        return agent._flush_messages_to_session_db(messages) is True
+    except Exception:
+        logger.warning("external runtime: transcript flush failed (session=%s)", getattr(agent, "session_id", None),
+                       exc_info=True)
+        return False
+
+
+def _consume_interrupt(agent: Any, active: bool) -> tuple[bool, Any]:
+    interrupted = bool(active and getattr(agent, "_interrupt_requested", False))
+    message = getattr(agent, "_interrupt_message", None) if interrupted else None
+    if interrupted:
+        _call_guarded(getattr(agent, "clear_interrupt", None), "clear_interrupt raised")
+    return interrupted, message
+
+
+def _result(agent: Any, messages: list[dict[str, Any]], *, final_response: str, completed: bool, error: Any,
+            interrupt: tuple[bool, Any], api_calls: int, **extra: Any) -> dict[str, Any]:
+    user_interrupted, interrupt_message = interrupt
+    return {
+        "final_response": final_response, "messages": messages, "api_calls": api_calls,
+        "completed": completed, "partial": not completed, "interrupted": user_interrupted,
+        **({"interrupt_message": interrupt_message} if interrupt_message else {}),
+        "error": error, **extra,
+    }
+
+
+def run_external_runtime_turn(agent: Any, *, user_message: Any, messages: list[dict[str, Any]],
+                           current_turn_user_idx: Any = None, turn_id: Any = None) -> dict[str, Any]:
+    """Run this turn on the profile's runtime. The user's row is ALREADY in ``messages``."""
+    section = getattr(agent, "_external_runtime", None) or {}
+    provider, why = _resolve_provider(section)
+    name = configured_provider_name(section) or "(none)"
+    if provider is None:
+        logger.warning("external runtime turn refused (session=%s): %s", getattr(agent, "session_id", None), why)
+        return _result(agent, messages, final_response=why, completed=False, error=why,
+                       interrupt=_consume_interrupt(agent, True), api_calls=0)
+    host = _ExternalRuntimeHost(agent, name)
+    request = RuntimeTurnRequest(
+        profile=_profile_name(agent), session_id=str(getattr(agent, "session_id", "") or ""),
+        user_input=_text_of(user_message), settings=dict(section),
+        source=str(getattr(agent, "platform", "") or ""),
+        turn_author=getattr(agent, "_turn_author", None) or None,
+        bot_protocol=_bot_protocol(agent),
+        history=tuple(_prior_history(messages, current_turn_user_idx)),
+    )
+    try:
+        turn = provider.run_turn(request, host)
+        if not isinstance(turn, RuntimeTurnResult):
+            raise TypeError(f"run_turn returned {type(turn).__name__}, not RuntimeTurnResult")
+    except Exception as exc:
+        logger.exception("external runtime %s turn failed", name)
+        error = f"External runtime '{name}' failed: {exc}"
+        return _result(agent, messages, final_response=error, completed=False, error=error,
+                       interrupt=_consume_interrupt(agent, True), api_calls=0)
+    interrupt = _consume_interrupt(agent, True)
+    final = turn.final_text or ""
+    rows = [dict(r) for r in turn.projected_messages] or ([{"role": "assistant", "content": final}] if final else [])
+    durable = _persist(agent, rows, messages)
+    changed, state = host.pending_state()
+    # Bound only with the transcript it belongs to: a session id stored for rows that were lost would
+    # resume an external session the person's history no longer shows.
+    if changed and (durable or not state):
+        _write_runtime_state(agent, name, state)
+    completed = not turn.interrupted and turn.error is None
+    shown = final if final or completed else (turn.error or "")
+    if not durable and getattr(agent, "_session_db", None) is not None:
+        logger.warning("external runtime %s turn was delivered but could NOT be persisted (session=%s)",
+                       name, getattr(agent, "session_id", None))
+    # The agent is the sole persister of this turn's rows (as on the codex path): a gateway re-write
+    # would insert the user's row a second time.
+    return _result(agent, messages, final_response=shown, completed=completed, error=turn.error,
+                   interrupt=(interrupt[0] or turn.interrupted, interrupt[1]), api_calls=1,
+                   agent_persisted=True, external_runtime=name,
+                   **({"usage": dict(turn.usage)} if turn.usage else {}))
