@@ -222,21 +222,22 @@ def _normalize_declared_efforts(raw: Any) -> tuple[str, ...]:
 
 
 def _declared_model_efforts(entry: dict[str, Any], model: str) -> tuple[str, ...]:
-    """``models.<model>.reasoning_efforts`` of one normalized provider entry, or ``()``."""
+    """``models.<model>.reasoning_efforts`` of one normalized provider entry, else the entry's own
+    ``reasoning_efforts`` (every model the endpoint serves, e.g. a base model and its LoRA adapters,
+    whose ids are not known when the config is written), or ``()``."""
     models = entry.get("models")
-    if not isinstance(models, dict):
-        return ()
-    model_cfg = models.get(model)
-    if not isinstance(model_cfg, dict):
-        target = model.strip().lower()
-        model_cfg = next(
-            (cfg for key, cfg in models.items()
-             if str(key).strip().lower() == target and isinstance(cfg, dict)),
-            None,
-        )
-    if not isinstance(model_cfg, dict):
-        return ()
-    return _normalize_declared_efforts(model_cfg.get("reasoning_efforts"))
+    model_cfg = None
+    if isinstance(models, dict):
+        model_cfg = models.get(model)
+        if not isinstance(model_cfg, dict):
+            target = model.strip().lower()
+            model_cfg = next(
+                (cfg for key, cfg in models.items()
+                 if str(key).strip().lower() == target and isinstance(cfg, dict)),
+                None,
+            )
+    declared = _normalize_declared_efforts(model_cfg.get("reasoning_efforts")) if isinstance(model_cfg, dict) else ()
+    return declared or _normalize_declared_efforts(entry.get("reasoning_efforts"))
 
 
 def declared_reasoning_efforts(
@@ -380,12 +381,18 @@ _REJECTION_LEVEL_LIST_RE = re.compile(r"\bsupported levels?\s*:\s*([\w ,-]+)")  
 # quoted key (escaped when the body is nested in a message string): prose such as "values not
 # supported: ['max']" names the REFUSED levels.
 _REJECTION_SUPPORTED_FIELD_RE = re.compile(r"""\\?['"]supported\\?['"]\s*:\s*\[([^\]]*)\]""")
+# vLLM's chat-template check (Qwen4's reasoning parser): "unsupported reasoning_effort value: 'medium',
+# expected one of ('xhigh', 'high', 'low', 'off')" — the template's own levels, as the llama-server list.
+# Anchored on that phrase: vLLM's request-schema enum ("Input should be 'none', 'minimal', ...") names
+# every wire level, not what the template renders, and keeps the route default.
+_REJECTION_TEMPLATE_ENUM_RE = re.compile(r"unsupported reasoning_effort value\b[^()]*?expected one of\s*\(([^)]*)\)")
 
 
 def rejection_listed_efforts(error_msg: str) -> tuple[str, ...]:
     """Ladder levels a reasoning-level rejection lists as accepted (message order); empty if none."""
     text = (error_msg or "").lower()
-    match = _REJECTION_LEVEL_LIST_RE.search(text) or _REJECTION_SUPPORTED_FIELD_RE.search(text)
+    match = (_REJECTION_LEVEL_LIST_RE.search(text) or _REJECTION_SUPPORTED_FIELD_RE.search(text)
+             or _REJECTION_TEMPLATE_ENUM_RE.search(text))
     words = re.findall(r"[\w-]+", match.group(1)) if match else ()  # whole tokens: no "low" from "low-latency"
     return tuple(dict.fromkeys(w for w in words if w in EFFORT_LADDER))
 

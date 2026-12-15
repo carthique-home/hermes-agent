@@ -246,6 +246,36 @@ def test_refused_listed_level_drops_reasoning_once():
     _recover(agent, _VLLM_TEMPLATE_400, retry, expect_retry=False)  # one drop per route visit
 
 
+# vLLM's Qwen4 reasoning parser, measured verbatim on a vLLM server: the template's own levels as a
+# Python tuple. Dropping reasoning here leaves Qwen4 thinking unbounded (a runaway reply), so it must
+# clamp like the llama-server list. The request-schema enum (every wire level) must not.
+_VLLM_QWEN4_TEMPLATE_400 = (
+    "Error code: 400 - {'error': {'message': \"unsupported reasoning_effort value: 'medium', expected one of "
+    "('xhigh', 'high', 'low', 'off')\", 'type': 'BadRequestError', 'param': None, 'code': 400}}"
+)
+_VLLM_SCHEMA_ENUM_400 = (
+    "Error code: 400 - {'error': {'message': \"1 validation error: {'type': 'literal_error', 'loc': "
+    "'body.reasoning_effort', 'msg': \\\"Input should be 'none', 'minimal', 'low', 'medium', 'high', 'xhigh' "
+    "or 'max'\\\", 'input': 'off', 'ctx': {'expected': \\\"'none', 'minimal', 'low', 'medium', 'high', "
+    "'xhigh' or 'max'\\\"}}\", 'type': 'BadRequestError', 'param': None, 'code': 400}}"
+)
+
+
+def test_vllm_template_enum_retries_at_the_nearest_listed_level():
+    from agent.reasoning_effort import rejection_listed_efforts
+    assert rejection_listed_efforts(_VLLM_QWEN4_TEMPLATE_400) == ("xhigh", "high", "low")  # "off" is no ladder level
+    assert rejection_listed_efforts(_VLLM_SCHEMA_ENUM_400) == ()
+    assert rejection_listed_efforts("Invalid option: expected one of \"max\"|\"xhigh\"|\"high\"") == ()
+    # Any other closed-set wording, parenthesized or not, keeps the route default: only vLLM's template phrase lists.
+    assert rejection_listed_efforts("reasoning_effort: invalid value, expected one of ('none', 'low', 'medium')") == ()
+    agent = _WireAgent({"enabled": True, "effort": "medium"})
+    assert _wire_reasoning_config(agent) == {"enabled": True, "effort": "medium"}  # the request that 400ed
+    _recover(agent, _VLLM_QWEN4_TEMPLATE_400)
+    assert _wire_reasoning_config(agent) == {"enabled": True, "effort": "low"}, "never the unbounded route default"
+    agent.reasoning_config = {"enabled": False, "effort": "none"}  # thinking off still goes out as a disable
+    assert _wire_reasoning_config(agent) == {"enabled": False, "effort": "none"}
+
+
 def test_supported_list_needs_the_json_key_and_whole_level_tokens():
     from agent.reasoning_effort import rejection_listed_efforts
     assert rejection_listed_efforts("reasoning_effort values not supported: ['max', 'xhigh']") == ()  # the refused ones
