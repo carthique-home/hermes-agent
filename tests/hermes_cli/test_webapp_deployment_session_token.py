@@ -99,6 +99,99 @@ def test_the_refresh_route_still_goes_through_token_works_alone(gated, monkeypat
     _refused(_renew(gated, refresh))
 
 
+# ── dashboard.session_token_auth.forwarded_prefixes: the doors the token may use ────────────────
+LAN = "/carthique-bot"
+
+
+def _doors(monkeypatch, value):
+    """The merged config the gate reads, with ``forwarded_prefixes`` = *value*."""
+    from hermes_cli import config as config_mod
+    real = config_mod.load_config_readonly
+    monkeypatch.setattr(config_mod, "load_config_readonly", lambda: {
+        **real(), "dashboard": {"session_token_auth": {"enabled": True, "forwarded_prefixes": value}}})
+
+
+def _through(prefix=None, **headers):
+    return {**headers, **({"X-Forwarded-Prefix": prefix} if prefix is not None else {})}
+
+
+def _socket_through(gated, token, prefix):
+    from urllib.parse import quote
+
+    from starlette.websockets import WebSocketDisconnect
+    try:
+        with gated.browser().websocket_connect(f"ws://hermes.lan:9120/api/ws?token={quote(token)}",
+                                               headers=_through(prefix)) as ws:
+            return webapp_gate._close_code(ws, 0.5)
+    except WebSocketDisconnect as closed:
+        return closed.code
+
+
+def _every_carrier_refused(gated, prefix):
+    browser = gated.browser()
+    _refused(browser.get("/api/auth/me", headers=_through(prefix, **_bearer(DEPLOYMENT_TOKEN))))
+    # A refused header reads as no credential at all (main's answer for it), not an expired session.
+    header = browser.get("/api/auth/me", headers=_through(prefix, **{"X-Hermes-Session-Token": DEPLOYMENT_TOKEN}))
+    assert (header.status_code, header.json().get("error")) == (401, "unauthenticated"), prefix
+    assert _socket_through(gated, DEPLOYMENT_TOKEN, prefix) == 4401
+
+
+def test_with_doors_named_the_token_works_through_them_by_every_carrier(gated, monkeypatch, tmp_path):
+    _provision(monkeypatch, tmp_path, form="file")
+    _doors(monkeypatch, [LAN, "/other-door/"])
+    for prefix in (LAN, LAN + "/", "/other-door"):
+        with_bearer = gated.browser().get("/api/auth/me", headers=_through(prefix, **_bearer(DEPLOYMENT_TOKEN)))
+        assert with_bearer.status_code == 200 and with_bearer.json()["provider"] == "session-token", prefix
+        header = gated.browser().get("/api/auth/me", headers=_through(prefix, **{"X-Hermes-Session-Token": DEPLOYMENT_TOKEN}))
+        assert header.status_code == 200, prefix
+        assert _socket_through(gated, DEPLOYMENT_TOKEN, prefix) is None, prefix
+
+
+def test_with_doors_named_the_token_opens_nothing_through_any_other(gated, monkeypatch, tmp_path):
+    _provision(monkeypatch, tmp_path)
+    _doors(monkeypatch, [LAN])
+    for prefix in (None, "", "/carthique", LAN + "x", LAN + "/sub", "/" + LAN.strip("/").upper(), LAN + "/.."):
+        _every_carrier_refused(gated, prefix)
+
+
+@pytest.mark.parametrize("value", [[""], ["  "], [None], [7], ["//x"], "/carthique-bot", {"a": LAN}, "", {}, 0])
+def test_doors_that_cannot_be_read_open_none(gated, monkeypatch, tmp_path, value):
+    """Fail closed: a configured value with no usable prefix, or not a list, admits no request."""
+    _provision(monkeypatch, tmp_path)
+    _doors(monkeypatch, value)
+    for prefix in (None, LAN):
+        _every_carrier_refused(gated, prefix)
+
+
+def test_an_unreadable_config_opens_no_door(gated, monkeypatch, tmp_path):
+    from hermes_cli import config as config_mod
+    _provision(monkeypatch, tmp_path)
+
+    def broken():
+        raise OSError("config unreadable")
+    monkeypatch.setattr(config_mod, "load_config_readonly", broken)
+    from hermes_cli import webapp_sign_in
+    assert webapp_sign_in._deployment_token_doors() == frozenset()
+
+
+@pytest.mark.parametrize("value", [None, []])
+def test_no_doors_named_is_every_door_as_on_main(gated, monkeypatch, tmp_path, value):
+    _provision(monkeypatch, tmp_path)
+    _doors(monkeypatch, value)
+    for prefix in (None, "/anything"):
+        assert gated.browser().get("/api/auth/me", headers=_through(prefix, **_bearer(DEPLOYMENT_TOKEN))).status_code == 200
+        assert _socket_through(gated, DEPLOYMENT_TOKEN, prefix) is None
+
+
+def test_doors_leave_native_app_tokens_alone(gated, monkeypatch, tmp_path):
+    """The doors bound the deployment token only: a native app's sign-in works through any door."""
+    _provision(monkeypatch, tmp_path)
+    _doors(monkeypatch, [LAN])
+    access, refresh = _native_app_sign_in(gated)
+    assert gated.browser().get("/api/auth/me", headers=_through("/carthique", **_bearer(access))).status_code == 200
+    assert _renew(gated, refresh).status_code == 200
+
+
 def test_a_rewritten_token_file_takes_effect_on_restart(gated, monkeypatch, tmp_path):
     """The Webapp takes the token the provider read at startup, not what the file holds now."""
     _provision(monkeypatch, tmp_path, form="file")

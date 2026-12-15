@@ -1035,7 +1035,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
             "secret": "",
             "session_ttl_seconds": 0,  # 0 → plugin default (12h)
         },
-        "session_token_auth": {"enabled": True},  # session_token plugin: a provisioned HERMES_DASHBOARD_SESSION_TOKEN (literal or file:<path>) authorizes the gated dashboard; enabled: false opts out
+        # session_token plugin: a provisioned HERMES_DASHBOARD_SESSION_TOKEN (literal or file:<path>)
+        # authorizes the gated dashboard; enabled: false opts out. forwarded_prefixes: when set, the
+        # token works on the Webapp behind the gate only on requests whose X-Forwarded-Prefix (set by
+        # the reverse proxy, per door) is listed, e.g. ["/hermes-lan"] for a LAN-only route.
+        "session_token_auth": {"enabled": True, "forwarded_prefixes": []},
         # Drain-control token auth (dashboard_auth/drain plugin): the secret is NOT here (env
         # HERMES_DASHBOARD_DRAIN_SECRET); no-op unless >=256-bit, weak secrets rejected (fail-closed).
         "drain_auth": {"scope": "drain", "min_secret_chars": 43},

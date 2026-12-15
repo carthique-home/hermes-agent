@@ -132,10 +132,46 @@ def access_token_works_alone(request: Request, token: str) -> bool:
     """Whether *token* may be used on its own as an access token (a bearer header, a socket's
     ``?token=``) by any provider that verifies it: as :func:`token_works_alone` (looked up at call
     time, so a patch of it applies), or when it is the deployment session token the registered
-    session-token provider holds. The refresh route keeps :func:`token_works_alone`: the deployment
-    session token has no refresh. A Portal machine pass is admitted by its own provider only
-    (``dashboard_auth.middleware.verify_bearer``)."""
-    return token_works_alone(request, token) or _is_deployment_token(token)
+    session-token provider holds, on a door it may use (:func:`deployment_token_door_open`). The refresh
+    route keeps :func:`token_works_alone`: the deployment session token has no refresh. A Portal machine
+    pass is admitted by its own provider only (``dashboard_auth.middleware.verify_bearer``)."""
+    return token_works_alone(request, token) or (
+        _is_deployment_token(token) and deployment_token_door_open(request))
+
+
+def deployment_token_door_open(request: Request) -> bool:
+    """Whether the deployment session token may be used on *request*: on every door unless
+    ``dashboard.session_token_auth.forwarded_prefixes`` names some, and then only on a request whose
+    ``X-Forwarded-Prefix`` is one of them. That header is the reverse proxy's, which sets it per door
+    (a route on a listener only the LAN reaches, say), so a token that leaks still opens nothing
+    through the others. Every token presented on its own behind the gate (a bearer,
+    ``X-Hermes-Session-Token``, a socket's ``?token=``) is decided here. A configured list with no
+    usable prefix, or one that is not a list, admits no request."""
+    doors = _deployment_token_doors()
+    if doors is None:
+        return True
+    from hermes_cli.dashboard_auth.prefix import prefix_from_request
+    prefix = prefix_from_request(request)
+    return bool(prefix) and prefix in doors
+
+
+def _deployment_token_doors() -> Optional[frozenset[str]]:
+    """The prefixes ``dashboard.session_token_auth.forwarded_prefixes`` names (normalised), ``None``
+    when it names none (every door, as on main), or an empty set when it cannot be read as a list
+    of prefixes (no door)."""
+    from hermes_cli.config import load_config_readonly
+    from hermes_cli.dashboard_auth.prefix import normalise_prefix
+    try:
+        section = (load_config_readonly().get("dashboard") or {}).get("session_token_auth") or {}
+        raw = section.get("forwarded_prefixes") if isinstance(section, dict) else None
+    except Exception:  # health: allow BLE001 -- an unreadable config opens no door
+        _log.warning("dashboard.session_token_auth unreadable; the deployment token opens no door", exc_info=True)
+        return frozenset()
+    if raw is None or raw == []:
+        return None
+    if not isinstance(raw, (list, tuple)):
+        return frozenset()
+    return frozenset(p for p in (normalise_prefix(v) if isinstance(v, str) else "" for v in raw) if p)
 
 
 def _is_deployment_token(token: str) -> bool:
