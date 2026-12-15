@@ -7,7 +7,9 @@ preloads jiter, and the env loader imports without the ``agent`` package.
 
 from __future__ import annotations
 
+import functools
 import os
+import re
 import threading
 from collections import OrderedDict
 from pathlib import Path
@@ -61,11 +63,27 @@ _GLOBAL_ENV_PREFIXES = (
 )
 
 
+#: A deployment's own global prefix (``HERMES_GLOBAL_ENV_PREFIXES``): an upper-case word and ``_``,
+#: so no value can make every name (``""``) or a whole family by accident (``A``) global.
+_DEPLOYMENT_PREFIX = re.compile(r"^[A-Z][A-Z0-9]{2,30}_$")
+
+
+@functools.lru_cache(maxsize=8)
+def _deployment_global_prefixes(raw: str) -> tuple[str, ...]:
+    """The prefixes a launch-time ``HERMES_GLOBAL_ENV_PREFIXES`` (comma-separated) names; malformed
+    entries are dropped."""
+    return tuple(p for p in (s.strip() for s in raw.split(",")) if _DEPLOYMENT_PREFIX.match(p))
+
+
 def is_global_env(name: str) -> bool:
-    """True for genuinely process-global (non-profile-secret) env vars."""
+    """True for genuinely process-global (non-profile-secret) env vars: Hermes's own, and the
+    prefixes a deployment's launch environment names in ``HERMES_GLOBAL_ENV_PREFIXES`` (a
+    launch-only key, which no user-writable layer can set) for its non-secret settings that every
+    served profile's ``${VAR}`` must read, e.g. a managed scope's model and endpoint."""
     # is_launch_only_env_key case-folds: Windows env names (#135200).
     return (name in _GLOBAL_ENV_EXACT or name.startswith(_GLOBAL_ENV_PREFIXES)
-            or hermes_constants.is_launch_only_env_key(name))
+            or hermes_constants.is_launch_only_env_key(name)
+            or name.startswith(_deployment_global_prefixes(os.environ.get("HERMES_GLOBAL_ENV_PREFIXES", ""))))
 
 
 def is_process_home(hermes_home: Path) -> bool:
