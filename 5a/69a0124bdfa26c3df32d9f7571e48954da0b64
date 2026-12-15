@@ -1,0 +1,27 @@
+hermes_constants.py
+  s_f02b25f9ec860d::t_ce9d8fe0c5264e 1098-1099
+  s_f02b25f9ec860d::t_3562818d6566ee 1090-1092
+VANTAGE.md
+  s_f02b25f9ec860d::t_93839c0030d42b 28
+hermes_cli/profile_env.py
+  s_f02b25f9ec860d::t_01d3981248c1d1 10,12
+  s_f02b25f9ec860d::t_410173e37243a7 66-77,79-82,85-86
+tests/agent/test_deployment_global_env.py
+  s_f02b25f9ec860d::t_fc85cc5124d8eb 1-84
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.24",
+  "base_commit_sha": "5a69a0124bdfa26c3df32d9f7571e48954da0b64",
+  "prompts": {},
+  "sessions": {
+    "s_f02b25f9ec860d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7e109cfb-dcf3-4678-86d6-d346a5f8304e",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Karthik Shankar <kashankar@paloaltonetworks.com>"
+    }
+  }
+}
