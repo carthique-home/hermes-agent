@@ -1,0 +1,33 @@
+VANTAGE.md
+  s_f02b25f9ec860d::t_987b5ce9c29458 28
+tests/agent/test_reasoning_disable_recovery.py
+  s_f02b25f9ec860d::t_cc7ad89ad67f5c 269-270
+  s_f02b25f9ec860d::t_c337dd2895a9e3 249-268,271-278
+hermes_cli/config.py
+  s_f02b25f9ec860d::t_2253ee6b86d45e 961
+agent/reasoning_effort.py
+  s_f02b25f9ec860d::t_556892690f41de 225-227,229-240
+  s_f02b25f9ec860d::t_5270d0a522ba48 384-388,394-395
+hermes_cli/config_providers.py
+  s_f02b25f9ec860d::t_8a476ace00544c 275-278
+  s_f02b25f9ec860d::t_b89f72ec727d45 126
+  s_f02b25f9ec860d::t_c201ba853defd4 305
+tests/agent/test_provider_reasoning_efforts.py
+  s_f02b25f9ec860d::t_f43f14dc199adb 1-86
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.24",
+  "base_commit_sha": "1aaefe55cfa434c9d9556d7bbf7a7eec3447f65a",
+  "prompts": {},
+  "sessions": {
+    "s_f02b25f9ec860d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7e109cfb-dcf3-4678-86d6-d346a5f8304e",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Karthik Shankar <kashankar@paloaltonetworks.com>"
+    }
+  }
+}
