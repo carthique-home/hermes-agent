@@ -21,6 +21,11 @@ def task_model(task, config) -> tuple[str, bool]:
 
     if task.model_override:
         return task.model_override, False
+    from agent.external_runtime_registry import runtime_section
+    if runtime_section(config) is not None:
+        # The profile's turns run on an external runtime (agent/external_runtime_provider.py), which
+        # brings its own model: nothing to resolve here, and nothing to refuse the card for.
+        return '', False
     block = config.get('model')
     if isinstance(block, str) and block.strip():
         return block.strip(), False

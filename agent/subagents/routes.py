@@ -28,6 +28,9 @@ from tools.delegate_tool_tasks import named_route_fields, names_route
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
 
 _PARAM_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+#: The credential bundle of a child whose profile runs on an external runtime: never called.
+EXTERNAL_RUNTIME_MODEL = "external-runtime"
+EXTERNAL_RUNTIME_BASE_URL = "http://external-runtime.invalid/v1"
 
 
 @dataclass
@@ -217,6 +220,14 @@ def _profile_route(home: Path) -> TaskRoute:
     _refuse_under_worker_snapshot(home)
     with delegated_profile_scope(home):
         cfg = load_config_readonly() or {}
+        from agent.external_runtime_registry import runtime_section
+        if runtime_section(cfg) is not None:
+            # The profile's turns run on an external runtime (agent/external_runtime_provider.py): the
+            # child, built and run in this scope, binds it and never calls a model, so there is no
+            # provider to resolve. The bundle only has to build a client nothing will use.
+            return TaskRoute(_credential_bundle(EXTERNAL_RUNTIME_MODEL, "custom", EXTERNAL_RUNTIME_BASE_URL,
+                                                "no-key-required", "chat_completions", {}),
+                             {"fallback_providers": []}, ResolvedReasoning(resolve_reasoning_config(cfg, "")), home)
         request = _profile_model_request(cfg)
         try:
             rt, backup = resolve_runtime_with_fallback(cfg, **request)

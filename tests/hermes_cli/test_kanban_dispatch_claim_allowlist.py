@@ -69,6 +69,32 @@ def test_default_assignee_outside_allowlist_leaves_card_unassigned(
     assert "assigned" not in kinds
 
 
+def test_a_glob_claims_the_profiles_it_names_and_nothing_else(kanban_home, all_assignees_spawnable):
+    """``v-*``: a plugin's Bot profiles (each bound to its Vantage agent) are claimable as they are
+    created, while ``default`` and any other name stay foreign."""
+    (kanban_home / "config.yaml").write_text(
+        "kanban:\n  dispatch_profiles: ['v-*']\n", encoding="utf-8",
+    )
+    with kbc.connect() as conn:
+        bot = kb.create_task(conn, title="bot card", assignee="v-worker-1")
+        local = kb.create_task(conn, title="local card", assignee="default")
+        near = kb.create_task(conn, title="lookalike", assignee="vworker")
+        res = kbd.dispatch_once(conn, dry_run=True)
+    assert [t for t, _a, _w in res.spawned] == [bot]
+    assert sorted(res.skipped_nonspawnable) == sorted([local, near])
+
+
+@pytest.mark.parametrize("entry", ["../*", "v-*/x", "*;rm"])
+def test_a_glob_outside_profile_name_characters_claims_nothing(kanban_home, all_assignees_spawnable, entry):
+    (kanban_home / "config.yaml").write_text(
+        f"kanban:\n  dispatch_profiles: ['{entry}']\n", encoding="utf-8",
+    )
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="card", assignee="v-worker-1")
+        res = kbd.dispatch_once(conn, dry_run=True)
+    assert res.spawned == [] and res.skipped_nonspawnable == [tid]
+
+
 def test_unset_allowlist_keeps_default_claimable(kanban_home, all_assignees_spawnable):
     """No key = upstream behaviour: any existing profile, ``default`` included."""
     with kbc.connect() as conn:

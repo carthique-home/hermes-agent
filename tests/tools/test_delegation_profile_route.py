@@ -69,6 +69,22 @@ def test_profile_route_resolves_the_target_profiles_model_and_key(two_profiles):
     assert _snapshot() == {"home": str(launch), "secret": "launch-secret", "model": "launch-model"}
 
 
+def test_a_profile_on_an_external_runtime_routes_with_no_model_of_its_own(two_profiles):
+    """A Vantage-backed profile (``external_runtime``) has no model provider; its child binds the runtime
+    in the profile's scope and never calls a model, so routing to it must not demand one."""
+    from agent.subagents.routes import EXTERNAL_RUNTIME_BASE_URL, _route_to_task_route
+
+    launch, coder = two_profiles
+    (coder / "config.yaml").write_text(yaml.safe_dump(
+        {"external_runtime": {"provider": "vantage", "agent": "worker-1"}}), encoding="utf-8")
+    (coder / ".env").write_text("", encoding="utf-8")
+    route = _route_to_task_route({"profile": "coder", "label": "worker"}, _parent(), {})
+    assert route.error is None and route.profile_home == coder
+    assert route.creds["base_url"] == EXTERNAL_RUNTIME_BASE_URL and route.creds["api_key"] == "no-key-required"
+    assert route.routing_cfg == {"fallback_providers": []}
+    assert _snapshot() == {"home": str(launch), "secret": "launch-secret", "model": "launch-model"}
+
+
 def test_unknown_profile_is_refused_with_an_instruction(two_profiles):
     from agent.delegation_provider import DelegationRouteError
     from agent.subagents.routes import _route_to_task_route

@@ -1542,9 +1542,15 @@ def _profile_exists_fn() -> Optional[Callable[[str], bool]]:
             canon = normalize_profile_name(name)
         except ValueError:
             return False
-        return canon in allowlist and bool(profile_exists(name))
+        return _allowlisted(canon, allowlist) and bool(profile_exists(name))
 
     return _gated
+
+
+def _allowlisted(canon: str, allowlist: frozenset) -> bool:
+    """A name, or a glob over names (``v-*``: every profile a plugin names that way), allows *canon*."""
+    import fnmatch
+    return canon in allowlist or any(fnmatch.fnmatchcase(canon, p) for p in allowlist if "*" in p or "?" in p)
 
 
 def _dispatch_profile_allowlist(normalize_profile_name) -> Optional[frozenset]:
@@ -1558,6 +1564,9 @@ def _dispatch_profile_allowlist(normalize_profile_name) -> Optional[frozenset]:
 
         kanban:
           dispatch_profiles: ["sage", "researcher"]   # or "sage,researcher"
+
+    An entry may be a glob over profile names (``v-*``), for a set a plugin names and creates
+    as it goes (the vantage plugin's Bot profiles, each bound to its agent).
 
     Returns ``None`` only when the key is absent from the user config (upstream
     behavior: any existing profile is claimable). A present value is fail-closed:
@@ -1589,6 +1598,14 @@ def _dispatch_profile_allowlist(normalize_profile_name) -> Optional[frozenset]:
     names = [str(n) for n in raw] if isinstance(raw, (list, tuple)) else str(raw).split(",")
     allowed = set()
     for n in names:
+        n = n.strip()
+        if "*" in n or "?" in n:
+            # A glob: kept as written (lowercased), matched against normalized names. Only the
+            # characters a profile name may hold, so it can never reach outside profile names.
+            pattern = n.lower()
+            if pattern and all(c.isalnum() or c in "-_*?" for c in pattern):
+                allowed.add(pattern)
+            continue
         try:
             allowed.add(normalize_profile_name(n))
         except ValueError:

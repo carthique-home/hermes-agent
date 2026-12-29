@@ -92,6 +92,21 @@ def test_assignee_dotenv_local_endpoint_defers_in_dispatch_and_owner(
     assert spawned and result.spawned
 
 
+def test_a_profile_on_an_external_runtime_spawns_with_no_model_of_its_own(dispatch_profile):
+    """A Vantage-backed profile's turns run on its agent, which has its own model: neither the
+    dispatcher's preflight nor the owner's launch policy may refuse the card for lacking one."""
+    from agent.runtime_scope import bind_profile_scope
+    from gateway.session_kanban import kanban_launch_policy
+    from hermes_cli.config_effective import load_user_config_effective
+
+    profile, spawned = dispatch_profile
+    task_id, result, task, _, _ = _dispatch(profile, "external_runtime:\n  provider: vantage\n  agent: worker-1\n")
+    assert len(spawned) == 1 and result.spawned[0][0] == task_id
+    with bind_profile_scope(profile, hydrate_secrets=False):
+        policy = kanban_launch_policy(task, str(profile), load_user_config_effective())
+    assert policy.model == ""
+
+
 def _card(**kw):
     return SimpleNamespace(**{"id": "t_x", "assignee": "worker", "model_override": None, "provider_override": None, **kw})
 
