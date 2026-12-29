@@ -21,22 +21,44 @@ profile never falls back to Hermes's own model loop, which would answer as the w
 
 A runtime turn holds the live session's stream, approval and interrupt callbacks, so providers run
 in-process only (``plugins.isolation: host`` refuses the registrar).
+
+The external agent is not cut off from Hermes: :meth:`RuntimeHost.hermes_tools` hands it this
+session's own tools (memory, skills, todo, clarify, delegation, kanban, cron, messaging, the
+profile's MCP servers and connectors) as an MCP server it can call back into while a turn runs
+(``agent/external_runtime_tools.py``), each call through the same approval gate and hooks as a
+tool Hermes's own loop calls.
 """
 
 from __future__ import annotations
 
 import abc
 from dataclasses import dataclass, field
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Collection, Mapping, Optional, Sequence
 
 from agent.provider_base import ProviderBase
+
+
+@dataclass(frozen=True)
+class RuntimeTools:
+    """Where an external agent reaches this Hermes session's own tools: an MCP server (streamable
+    HTTP, JSON-RPC) at ``path`` on this gateway's API server, authenticated by ``token`` in the
+    ``X-Hermes-Runtime-Token`` header on top of whatever admits the caller to the API server (its key,
+    or a peer pass through the Webapp's ``/api/peer/`` route). The token is stable for the session, so
+    an agent session resumed on a later turn keeps working; calls are served only while one of the
+    session's turns is running."""
+
+    token: str
+    path: str
+    #: The header the token rides in.
+    header: str = "X-Hermes-Runtime-Token"
 
 
 class RuntimeHost(abc.ABC):
     """The live session, as one runtime turn sees it. Implemented by core (``agent/external_runtime.py``).
 
     Every method is safe to call from any thread and never raises into the provider: a surface that
-    cannot show an event drops it.
+    cannot show an event drops it. The non-abstract methods have inert defaults, so a host written
+    against an earlier version of this interface still works.
     """
 
     @abc.abstractmethod
@@ -44,12 +66,35 @@ class RuntimeHost(abc.ABC):
         """Stream a chunk of the agent's reply to every surface watching this session."""
 
     @abc.abstractmethod
-    def emit_tool(self, tool_id: str, title: str, status: str, *, detail: str = "") -> None:
-        """Show the agent's tool activity: ``status`` is ``started``, ``completed`` or ``failed``."""
+    def emit_tool(self, tool_id: str, title: str, status: str, *, detail: str = "",
+                  args: Optional[Mapping[str, Any]] = None) -> None:
+        """Show the agent's tool activity: ``status`` is ``started``, ``completed`` or ``failed``;
+        ``args`` (on ``started``) are the call's input as the agent reported it, ``detail`` (on
+        completion) its output."""
 
     @abc.abstractmethod
     def emit_interim(self, text: str) -> None:
         """Show interim commentary that is not the final reply."""
+
+    def emit_reasoning(self, delta: str) -> None:
+        """Stream a chunk of the agent's thinking, where a surface shows reasoning."""
+
+    def emit_plan(self, entries: Sequence[Mapping[str, Any]]) -> None:
+        """Show the agent's current plan as the session's task list: the WHOLE plan each time, entries
+        of ``{content, status}`` with status ``pending``, ``in_progress`` or ``completed``."""
+
+    def ask(self, questions: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+        """Put 1-5 questions to the person on one card (Hermes's clarify): each ``{question,
+        choices?, multi_select?}``, at most 4 choices. Blocks until answered. Returns clarify's result,
+        ``{responses: [{question, status, user_response}], outcome}``; an ``outcome`` other than
+        ``submitted`` means nobody answered (cron, a single query, a dismissed card)."""
+        return {"responses": [], "outcome": "undelivered"}
+
+    def hermes_tools(self, *, exclude: Collection[str] = ()) -> Optional[RuntimeTools]:
+        """This session's Hermes tools as an MCP server for the external agent (:class:`RuntimeTools`),
+        minus ``exclude`` (tool names the agent has its own of: a shell, files); None when this host
+        cannot serve them."""
+        return None
 
     @abc.abstractmethod
     def request_approval(self, tool: str, reason: str, rule_key: str) -> bool:
@@ -88,6 +133,10 @@ class RuntimeTurnRequest:
     bot_protocol: str = ""
     #: Files bound to the turn; only offered to a provider whose ``accepts_attachments`` is True.
     attachments: Sequence[Mapping[str, Any]] = ()
+    #: The user's message as content parts when it carries more than text (an image the person sent:
+    #: ``{"type": "image_url", "image_url": {"url": "data:…"}}``); () for a text-only message, which
+    #: ``user_input`` holds. Only offered to a provider whose ``accepts_attachments`` is True.
+    user_content: Sequence[Mapping[str, Any]] = ()
     #: The session's prior transcript (role/content rows), for a provider starting a fresh external
     #: session that should not begin blind.
     history: Sequence[Mapping[str, Any]] = ()

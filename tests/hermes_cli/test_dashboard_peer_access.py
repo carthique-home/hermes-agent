@@ -44,6 +44,7 @@ class PeerPassStub(StubAuthProvider):
         "pass-message": ("usr_msg", (MESSAGE,)),
         "pass-control": ("usr_ctl", (CONTROL,)),
         "pass-files": ("usr_files", ("agents:files",)),
+        "pass-runtime": ("usr_rt", (MESSAGE, "agents:runtime")),
         "pass-dashboard": ("usr_dash", ("agent_dashboard:access",)),
     }
     down = False
@@ -173,6 +174,34 @@ MESSAGING = [("GET", "/health", None), ("GET", "/v1/capabilities", None),
              ("POST", "/api/sessions/bot-1/chat/stream", {"message": "hi"}),
              ("POST", "/v1/runs", {"input": "hi", "session_id": "bot-1"}), ("GET", "/v1/runs/run_1", None),
              ("POST", "/v1/runs/run_1/stop", None)]
+
+
+def test_a_runtime_pass_reaches_the_tools_route_with_its_session_token(peer):
+    """A runtime turn's external agent calls Hermes's tools back (``/v1/runtime/mcp``): its pass needs
+    ``agents:runtime``, and the session token it carries goes on to the API server."""
+    rpc = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+    resp = peer.client.post("/api/peer/v1/runtime/mcp", json=rpc,
+                            headers={**_bearer("pass-runtime"), "X-Hermes-Runtime-Token": "tok-1"})
+    assert resp.status_code == 202, resp.text
+    sent = peer.seen[-1]
+    assert sent["path"] == "/v1/runtime/mcp" and json.loads(sent["body"]) == rpc
+    assert sent["headers"]["x-hermes-runtime-token"] == "tok-1"
+    assert sent["headers"]["authorization"] == f"Bearer {AGENT_KEY}"
+
+
+@pytest.mark.parametrize("token", ["pass-message", "pass-control", "pass-files"])
+def test_no_other_pass_reaches_the_tools_route(peer, token):
+    before = len(peer.seen)
+    resp = peer.client.post("/api/peer/v1/runtime/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "ping"},
+                            headers={**_bearer(token), "X-Hermes-Runtime-Token": "tok-1"})
+    assert resp.status_code == 403 and resp.json()["error"] == "insufficient_scope"
+    assert len(peer.seen) == before
+
+
+def test_the_session_token_goes_nowhere_but_the_tools_route(peer):
+    peer.client.get("/api/peer/v1/capabilities", headers={**_bearer("pass-runtime"), "X-Hermes-Runtime-Token": "tok-1"})
+    assert peer.seen[-1]["path"] == "/v1/capabilities"
+    assert "x-hermes-runtime-token" not in peer.seen[-1]["headers"]
 
 
 @pytest.mark.parametrize(("method", "path", "body"), MESSAGING)

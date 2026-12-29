@@ -13,12 +13,17 @@ every surface through the agent's own callbacks, and permissions go through Herm
 
 from __future__ import annotations
 
+import json
 import logging
 import threading
-from typing import Any, Mapping, Optional
+import time
+from typing import Any, Callable, Collection, Mapping, Optional, Sequence
 
-from agent.external_runtime_provider import ExternalRuntimeProvider, RuntimeHost, RuntimeTurnRequest, RuntimeTurnResult
+from agent.external_runtime_provider import (
+    ExternalRuntimeProvider, RuntimeHost, RuntimeTools, RuntimeTurnRequest, RuntimeTurnResult,
+)
 from agent.external_runtime_registry import EXTERNAL_RUNTIME_API_MODE, configured_provider_name, runtime_section
+from agent.external_runtime_tools import PATH as TOOLS_PATH
 
 logger = logging.getLogger(__name__)
 
@@ -81,14 +86,25 @@ def is_runtime_bound(agent: Any) -> bool:
 
 
 class _ExternalRuntimeHost(RuntimeHost):
-    """``RuntimeHost`` over a live AIAgent: the same callbacks the codex runtime drives."""
+    """``RuntimeHost`` over a live AIAgent: the same callbacks the codex runtime drives.
 
-    def __init__(self, agent: Any, provider_name: str) -> None:
+    Built on the turn's thread. A provider calls back from threads of its own (an event loop, a
+    reader), where the turn's ContextVars and approval callbacks are absent, so everything that puts a
+    question to the person (approvals, clarify) runs with the turn thread's context replayed: without
+    it the gateway's approval queue cannot tell which session is asking."""
+
+    def __init__(self, agent: Any, provider_name: str,
+                 publish_tools: Optional[Callable[[Collection[str]], Optional[str]]] = None) -> None:
+        from tools.context import propagate_context_to_thread
+
         self._agent = agent
         self._provider = provider_name
         self._lock = threading.Lock()
         self._state: Optional[dict[str, Any]] = None
         self._state_changed = False
+        self._publish_tools = publish_tools
+        self._in_turn = propagate_context_to_thread(lambda fn, *args, **kwargs: fn(*args, **kwargs))
+        self._plan_ids = 0
 
     def emit_text(self, delta: str) -> None:
         if isinstance(delta, str) and delta:
@@ -96,32 +112,88 @@ class _ExternalRuntimeHost(RuntimeHost):
                           f"external runtime {self._provider}: text")
             _call_guarded(getattr(self._agent, "_fire_stream_delta", None), "_fire_stream_delta raised", delta)
 
-    def emit_tool(self, tool_id: str, title: str, status: str, *, detail: str = "") -> None:
+    def emit_tool(self, tool_id: str, title: str, status: str, *, detail: str = "",
+                  args: Optional[Mapping[str, Any]] = None) -> None:
         name = str(title or "tool")[:200]
+        shown = dict(args) if isinstance(args, Mapping) else {}
         _call_guarded(getattr(self._agent, "_touch_activity", None), "_touch_activity raised",
                       f"external runtime {self._provider}: tool {status}")
         if status == "started":
             _call_guarded(getattr(self._agent, "tool_progress_callback", None), "tool_progress_callback raised",
-                          "tool.started", name, detail or None, {})
+                          "tool.started", name, detail or None, shown)
             _call_guarded(getattr(self._agent, "tool_start_callback", None), "tool_start_callback raised",
-                          tool_id, name, {})
+                          tool_id, name, shown)
         elif status in ("completed", "failed"):
             _call_guarded(getattr(self._agent, "tool_progress_callback", None), "tool_progress_callback raised",
                           "tool.completed", name, None, None, duration=None, is_error=status == "failed",
                           result=detail)
             _call_guarded(getattr(self._agent, "tool_complete_callback", None), "tool_complete_callback raised",
-                          tool_id, name, {}, detail)
+                          tool_id, name, shown, detail)
 
     def emit_interim(self, text: str) -> None:
         if isinstance(text, str) and text.strip() and getattr(self._agent, "show_commentary", True):
             _call_guarded(getattr(self._agent, "_emit_interim_assistant_message", None),
                           "_emit_interim_assistant_message raised", {"role": "assistant", "content": text})
 
+    def emit_reasoning(self, delta: str) -> None:
+        if isinstance(delta, str) and delta:
+            _call_guarded(getattr(self._agent, "_touch_activity", None), "_touch_activity raised",
+                          f"external runtime {self._provider}: reasoning")
+            _call_guarded(getattr(self._agent, "_fire_reasoning_delta", None), "_fire_reasoning_delta raised", delta)
+
+    def emit_plan(self, entries: Sequence[Mapping[str, Any]]) -> None:
+        """The plan as a todo snapshot, the shape every surface already renders for Hermes's own todo
+        tool (``todo.updated``). Revisions are milliseconds, so a later plan always supersedes an
+        earlier one, across turns too."""
+        from tools.todo_tool import TODO_SCHEMA, normalize_status
+
+        todos = [{"id": str(i + 1), "content": str(e.get("content") or "").strip()[:2000],
+                  "status": normalize_status(e.get("status")) or "pending"}
+                 for i, e in enumerate(entries or ()) if isinstance(e, Mapping) and str(e.get("content") or "").strip()]
+        snapshot = json.dumps({"todos": todos, "revision": int(time.time() * 1000)}, ensure_ascii=False)
+        name = TODO_SCHEMA["name"]
+        with self._lock:
+            self._plan_ids += 1
+            tool_id = f"plan-{self._plan_ids}"
+        _call_guarded(getattr(self._agent, "tool_start_callback", None), "tool_start_callback raised",
+                      tool_id, name, {"todos": todos})
+        _call_guarded(getattr(self._agent, "tool_progress_callback", None), "tool_progress_callback raised",
+                      "tool.completed", name, None, None, duration=None, is_error=False, result=snapshot)
+        _call_guarded(getattr(self._agent, "tool_complete_callback", None), "tool_complete_callback raised",
+                      tool_id, name, {"todos": todos}, snapshot)
+
+    def ask(self, questions: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+        callback = getattr(self._agent, "clarify_callback", None)
+        if callback is None:
+            return {"responses": [], "outcome": "undelivered"}
+        try:
+            from tools.clarify_tool import clarify_tool
+
+            raw = self._in_turn(clarify_tool, [dict(q) for q in questions], callback=callback)
+            result = json.loads(raw)
+        except Exception:
+            logger.warning("external runtime %s: clarify failed", self._provider, exc_info=True)
+            return {"responses": [], "outcome": "error"}
+        if not isinstance(result, dict) or "error" in result:
+            logger.warning("external runtime %s: clarify refused the questions: %s", self._provider, result)
+            return {"responses": [], "outcome": "error"}
+        return result
+
+    def hermes_tools(self, *, exclude: Collection[str] = ()) -> Optional[RuntimeTools]:
+        if self._publish_tools is None:
+            return None
+        try:
+            token = self._publish_tools(exclude)
+            return RuntimeTools(token=token, path=TOOLS_PATH) if token else None
+        except Exception:
+            logger.warning("external runtime %s: Hermes tools could not be published", self._provider, exc_info=True)
+            return None
+
     def request_approval(self, tool: str, reason: str, rule_key: str) -> bool:
         try:
             from approval.gate import request_tool_approval
 
-            return bool(request_tool_approval(tool, reason, rule_key=rule_key).get("approved"))
+            return bool(self._in_turn(request_tool_approval, tool, reason, rule_key=rule_key).get("approved"))
         except Exception:
             logger.warning("external runtime %s: approval gate failed; refusing", self._provider, exc_info=True)
             return False
@@ -320,8 +392,17 @@ def _result(agent: Any, messages: list[dict[str, Any]], *, final_response: str, 
     }
 
 
+def _content_parts(user_message: Any) -> tuple[Mapping[str, Any], ...]:
+    """The user's message as content parts when it carries anything but text (an image); else ()."""
+    if not isinstance(user_message, list):
+        return ()
+    parts = tuple(p for p in user_message if isinstance(p, Mapping))
+    return parts if any(p.get("type") not in ("text", "input_text") for p in parts) else ()
+
+
 def run_external_runtime_turn(agent: Any, *, user_message: Any, messages: list[dict[str, Any]],
-                           current_turn_user_idx: Any = None, turn_id: Any = None) -> dict[str, Any]:
+                           current_turn_user_idx: Any = None, turn_id: Any = None,
+                           effective_task_id: Any = None) -> dict[str, Any]:
     """Run this turn on the profile's runtime. The user's row is ALREADY in ``messages``."""
     section = getattr(agent, "_external_runtime", None) or {}
     provider, why = _resolve_provider(section)
@@ -330,24 +411,44 @@ def run_external_runtime_turn(agent: Any, *, user_message: Any, messages: list[d
         logger.warning("external runtime turn refused (session=%s): %s", getattr(agent, "session_id", None), why)
         return _result(agent, messages, final_response=why, completed=False, error=why,
                        interrupt=_consume_interrupt(agent, True), api_calls=0)
-    host = _ExternalRuntimeHost(agent, name)
-    request = RuntimeTurnRequest(
-        profile=_profile_name(agent), session_id=str(getattr(agent, "session_id", "") or ""),
-        user_input=_text_of(user_message), settings=dict(section),
-        source=str(getattr(agent, "platform", "") or ""),
-        turn_author=getattr(agent, "_turn_author", None) or None,
-        bot_protocol=_bot_protocol(agent),
-        history=tuple(_prior_history(messages, current_turn_user_idx)),
-    )
+    from agent import external_runtime_tools
+
+    profile = _profile_name(agent)
+    session_id = str(getattr(agent, "session_id", "") or "")
+    with external_runtime_tools.serving(agent, profile=profile, session_id=session_id,
+                                        task_id=str(effective_task_id or session_id or "default")) as publish:
+        host = _ExternalRuntimeHost(agent, name, publish if session_id else None)
+        request = RuntimeTurnRequest(
+            profile=profile, session_id=session_id,
+            user_input=_text_of(user_message), settings=dict(section),
+            source=str(getattr(agent, "platform", "") or ""),
+            turn_author=getattr(agent, "_turn_author", None) or None,
+            bot_protocol=_bot_protocol(agent),
+            user_content=_content_parts(user_message) if provider.accepts_attachments else (),
+            history=tuple(_prior_history(messages, current_turn_user_idx)),
+        )
+        turn, failure = _provider_turn(provider, request, host, name)
+    if failure is not None:
+        return _result(agent, messages, final_response=failure, completed=False, error=failure,
+                       interrupt=_consume_interrupt(agent, True), api_calls=0)
+    return _finish_turn(agent, messages, turn, host, name)
+
+
+def _provider_turn(provider: ExternalRuntimeProvider, request: RuntimeTurnRequest, host: RuntimeHost,
+                   name: str) -> tuple[Optional[RuntimeTurnResult], Optional[str]]:
+    """``(result, None)``, or ``(None, the turn's error)`` when the provider itself faulted."""
     try:
         turn = provider.run_turn(request, host)
         if not isinstance(turn, RuntimeTurnResult):
             raise TypeError(f"run_turn returned {type(turn).__name__}, not RuntimeTurnResult")
+        return turn, None
     except Exception as exc:
         logger.exception("external runtime %s turn failed", name)
-        error = f"External runtime '{name}' failed: {exc}"
-        return _result(agent, messages, final_response=error, completed=False, error=error,
-                       interrupt=_consume_interrupt(agent, True), api_calls=0)
+        return None, f"External runtime '{name}' failed: {exc}"
+
+
+def _finish_turn(agent: Any, messages: list[dict[str, Any]], turn: RuntimeTurnResult,
+                 host: "_ExternalRuntimeHost", name: str) -> dict[str, Any]:
     interrupt = _consume_interrupt(agent, True)
     final = turn.final_text or ""
     rows = [dict(r) for r in turn.projected_messages] or ([{"role": "assistant", "content": final}] if final else [])

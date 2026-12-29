@@ -1629,7 +1629,8 @@ def _turn_without_loop(agent: Any, s: _LoopState, block_message: str) -> Optiona
     if is_runtime_bound(agent):
         # A profile whose turns run on an external agent (agent/external_runtime_provider.py).
         return run_external_runtime_turn(agent, user_message=s.user_message, messages=s.messages,
-                                         current_turn_user_idx=s.current_turn_user_idx, turn_id=s.turn_id)
+                                         current_turn_user_idx=s.current_turn_user_idx, turn_id=s.turn_id,
+                                         effective_task_id=s.effective_task_id)
     return _codex_app_server_turn(agent, s) if agent.api_mode == "codex_app_server" else None
 
 

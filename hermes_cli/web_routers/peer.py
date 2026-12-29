@@ -42,6 +42,11 @@ MESSAGE = "agents:message"
 CONTROL = "agents:control"
 #: The agent's workspace files. Control does not include it: the API server serves no files.
 FILES = "agents:files"
+#: A runtime profile's external agent calling Hermes's tools back during a turn (``/v1/runtime/mcp``,
+#: ``agent/external_runtime_tools.py``). The pass admits the caller; the session token it must also
+#: carry names the one session, and the tools run only inside that session's running turn. Control
+#: does not include it: a peer with control has no turn to call back into.
+RUNTIME = "agents:runtime"
 
 # (method, path with ``*`` for one id segment) -> permission.
 _ROUTES: dict[tuple[str, str], str] = {
@@ -62,6 +67,7 @@ _ROUTES: dict[tuple[str, str], str] = {
         ("GET", "api/model/options"), ("GET", "v1/models"), ("GET", "v1/skills"), ("GET", "v1/toolsets"),
         ("POST", "v1/chat/completions"), ("POST", "v1/responses"), ("GET", "v1/responses/*"),
         ("DELETE", "v1/responses/*"))},
+    ("POST", "v1/runtime/mcp"): RUNTIME,
 }
 _METHODS = sorted({method for method, _ in _ROUTES})
 #: The routes whose turns the api_server credits to the body's ``author`` (memory attribution).
@@ -87,6 +93,9 @@ _HOP_BY_HOP = frozenset({"connection", "keep-alive", "proxy-authenticate", "prox
 _DROP_REQUEST = _HOP_BY_HOP | frozenset({
     "host", "cookie", "authorization", "origin", "referer", "forwarded", "x-real-ip",
     "x-hermes-session-token", "x-hermes-gateway-ticket", "x-hermes-window-ticket"})
+#: The session token a runtime agent's tool calls carry (``/v1/runtime/mcp``): forwarded for those, and
+#: dropped from every other route, which has no use for it.
+_RUNTIME_ONLY = frozenset({"x-hermes-runtime-token"})
 #: The api_server's memory scope, which it keeps for key holders: only a control pass, which has
 #: key-holder parity, may set it or see it.
 _CONTROL_ONLY = frozenset({"x-hermes-session-key"})
@@ -293,7 +302,7 @@ async def peer_forward(request: Request, path: str):
     profile, segments = parsed
     template, needed = matched
     control = CONTROL in principal.scopes
-    if needed not in principal.scopes and (needed == FILES or not control):
+    if needed not in principal.scopes and (needed in (FILES, RUNTIME) or not control):
         audit_log(AuditEvent.TOKEN_AUTH_FAILURE, reason="insufficient_scope", principal=principal.principal,
                   method=request.method, path=request.url.path, ip=client_ip(request))
         return _refusal("insufficient_scope", f"This pass does not grant {needed}.", 403)
@@ -336,6 +345,7 @@ async def peer_forward(request: Request, path: str):
                if name.lower() not in _DROP_REQUEST
                and not name.lower().startswith(("x-forwarded-", "x-hermes-peer-"))
                and (name.lower() not in _CONTROL_ONLY or control)
+               and (name.lower() not in _RUNTIME_ONLY or needed == RUNTIME)
                and (body is None or name.lower() not in _BODY_HEADERS)}
     headers.update({"Authorization": f"Bearer {key}", "X-Hermes-Peer-Principal": principal.principal})
     if client_ip(request):

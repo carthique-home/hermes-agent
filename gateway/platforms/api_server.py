@@ -1535,7 +1535,9 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             ("DELETE", "/api/jobs/{job_id}", self._handle_delete_job),
             ("POST", "/api/jobs/{job_id}/pause", self._handle_pause_job),
             ("POST", "/api/jobs/{job_id}/resume", self._handle_resume_job),
-            ("POST", "/api/jobs/{job_id}/run", self._handle_run_job)]
+            ("POST", "/api/jobs/{job_id}/run", self._handle_run_job),
+            # A runtime profile's external agent calling this session's Hermes tools back (MCP).
+            ("POST", "/v1/runtime/mcp", self._handle_runtime_mcp)]
         routes.extend(_room_grants._http_routes(self))
         routes.extend(_api_runs._http_routes(self))
         if _CRON_AVAILABLE:
@@ -2279,6 +2281,12 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         except Exception:
             logger.exception("[%s] GET /api/model/options failed", self.name)
             return _error_response("Failed to list model options.", 500, code="model_options_failed")
+
+    @_require_auth
+    async def _handle_runtime_mcp(self, request: web.Request) -> web.StreamResponse:
+        """POST /v1/runtime/mcp — Hermes's tools for a runtime turn's agent (api_server_runtime_mcp)."""
+        from gateway.platforms import api_server_runtime_mcp
+        return await api_server_runtime_mcp.handle(request)
 
     @_require_auth
     async def _handle_capabilities(self, request: web.Request) -> web.Response:
@@ -3829,6 +3837,9 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             # After native routes: Relay bootstrap shims feature-detect on this key and must
             # no-op rather than shadow the native session-control handlers.
             self._app["api_server_adapter"] = self
+            # Runtime turns in this process may now hand their agent Hermes's tools (/v1/runtime/mcp).
+            from agent.external_runtime_tools import mark_served
+            mark_served(True)
             if self.gateway_runner is not None:
                 self._app["gateway_runner"] = self.gateway_runner
             self._track_background_task(asyncio.create_task(self._sweep_orphaned_runs()))
