@@ -741,6 +741,13 @@ class InterruptControlMixin:
                     _steer_fates(self).pop(ticket, None)
             return False
 
+        # A live turn on an external runtime (agent/external_runtime.py) has no model request to cut short:
+        # the correction is a steer, which the runtime's provider takes mid-turn (RuntimeHost.take_steer).
+        if getattr(self, "_external_runtime", None) is not None:
+            if getattr(self, "_execution_thread_id", None) is None or self._interrupt_requested:
+                return False  # no live turn: the surface queues a new one
+            return self.steer(cleaned, voice=voice, submission=submission, **({"ticket": ticket} if ticket is not None else {}))
+
         # Never kill a tool to deliver guidance; the steer drain puts it on the final tool result.
         # A foreground terminal command would park that delivery until it exits (a 5-minute
         # `sleep` poller, a build), so ask the tool workers to YIELD: terminal hands the live

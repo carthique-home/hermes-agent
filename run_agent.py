@@ -577,10 +577,15 @@ class AIAgent(
 
     def _current_main_runtime(self) -> dict[str, str]:
         """Return the live main runtime for session-scoped auxiliary routing."""
-        return {
+        from agent.external_runtime import model_api_mode
+
+        runtime = {
             key: getattr(self, key, "") or ""
             for key in ("model", "provider", "base_url", "api_key", "api_mode", "auth_mode", "session_id")
         }
+        # A profile bound to an external runtime still has its own model for what calls one (review, /btw).
+        runtime["api_mode"] = model_api_mode(self)
+        return runtime
 
     _check_compression_model_feasibility = _forward("agent.compaction.conversation_compression", "check_compression_model_feasibility")
     _replay_compression_warning = _forward("agent.compaction.conversation_compression", "replay_compression_warning")

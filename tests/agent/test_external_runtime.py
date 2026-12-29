@@ -10,7 +10,9 @@ Pins the contract of ``agent/external_runtime*.py``:
 * every refusal (no provider, unregistered, unavailable, bad settings, provider fault) fails the turn
   closed with a named error and still never calls the model;
 * the host bridges approvals (failing closed), interrupts, streaming, and Bot Mode's protocol only in
-  the canonical Bot Chat.
+  the canonical Bot Chat;
+* the rest of a native turn holds: Hermes's context for the profile, /steer (taken, or handed back as
+  the next turn), background review where the provider asks, and detached forks on the profile's model.
 """
 
 from __future__ import annotations
@@ -590,3 +592,100 @@ def test_prior_history_stops_at_the_current_user_row():
             {"role": "tool", "content": "t"}, {"role": "assistant", "content": ""}, {"role": "user", "content": "now"}]
     assert external_runtime._prior_history(msgs, 4) == [{"role": "user", "content": "1"}, {"role": "assistant", "content": "2"}]
     assert len(external_runtime._prior_history(msgs, None)) == 3
+
+
+# ── the rest of a native turn: context, steers, review, forks ────────────────
+
+def test_a_turn_carries_hermes_s_context_for_the_profile(tmp_path, monkeypatch):
+    """Persona, skills index and memory, built by the native prompt's own builders; a builder that
+    fails is left out, and so is the default identity (it names Hermes, not the profile's agent)."""
+    monkeypatch.setattr("agent.prompt_builder.load_soul_md", lambda ctx, home_override=None: "You are Ada.")
+    monkeypatch.setattr("agent.system_prompt._skills_prompt", lambda agent: "## Skills\n- deploy")
+    monkeypatch.setattr("agent.system_prompt._memory_parts", lambda agent: ["MEMORY: likes teal", "  "])
+    p = _register(_Provider())
+    agent = _make_agent(tmp_path)
+    _run(agent, RUNTIME)
+    assert p.requests[0].context == "You are Ada.\n\n## Skills\n- deploy\n\nMEMORY: likes teal"
+    from hermes_cli.default_soul import DEFAULT_SOUL_MD
+    monkeypatch.setattr("agent.prompt_builder.load_soul_md", lambda ctx, home_override=None: DEFAULT_SOUL_MD)
+    monkeypatch.setattr("agent.system_prompt._skills_prompt", lambda agent: 1 / 0)
+    _run(agent, RUNTIME, "again")
+    assert p.requests[1].context == "MEMORY: likes teal"     # the seeded SOUL.md says it is Hermes: left out
+
+
+def test_a_steer_reaches_the_provider_and_an_untaken_one_becomes_the_next_turn(tmp_path):
+    class Steered(_Provider):
+        def run_turn(self, request, host):
+            agent.steer("look at the logs first")
+            self.took = host.take_steer()
+            self.again = host.take_steer()
+            agent.steer("and then the metrics")       # never taken
+            return RuntimeTurnResult(final_text="done")
+    p = _register(Steered())
+    agent = _make_agent(tmp_path)
+    result = _run(agent, RUNTIME)
+    assert (p.took, p.again) == ("look at the logs first", "")
+    assert result["completed"] is True and result["pending_steer"] == "and then the metrics"
+    assert _host()[0].take_steer() == ""             # an agent without a steer buffer has none
+
+
+def test_a_redirect_during_a_runtime_turn_is_a_steer(tmp_path):
+    """The TUI and the apps redirect what is typed mid-turn; a runtime turn has no model request to cut
+    short, so the text becomes a steer the provider takes, and with no live turn nothing is accepted."""
+    import threading
+    _register(_Provider())
+    agent = _make_agent(tmp_path)
+    external_runtime.bind_profile_runtime(agent, RUNTIME)
+    agent._execution_thread_id = None
+    assert agent.redirect("too late") is False
+    agent._execution_thread_id = threading.get_ident()
+    assert agent.redirect("use the staging cluster") is True
+    assert agent._interrupt_requested is False                  # nothing was cut short
+    assert external_runtime._ExternalRuntimeHost(agent, "fake").take_steer() == "use the staging cluster"
+
+
+def test_background_review_follows_a_runtime_turn_only_where_the_provider_asks(tmp_path, monkeypatch):
+    spawned = []
+    monkeypatch.setattr(AIAgent, "_spawn_background_review", lambda self, **kw: spawned.append(kw))
+    monkeypatch.setattr("agent.turn_context.memory_review_due", lambda agent: True)
+    plain = _register(_Provider())
+    agent = _make_agent(tmp_path)
+    _run(agent, RUNTIME)
+    assert agent.skip_background_review is True and spawned == []
+    plain.background_review = True
+    _run(agent, RUNTIME, "second")
+    assert agent.skip_background_review is False
+    assert len(spawned) == 1 and spawned[0]["review_memory"] is True
+    assert [m["role"] for m in spawned[0]["messages_snapshot"]][-2:] == ["user", "assistant"]
+
+
+def test_review_never_follows_where_the_agent_was_built_without_it():
+    _register(_Provider()).background_review = True
+    cron = SimpleNamespace(api_mode="chat_completions", compression_enabled=True, skip_background_review=True)
+    external_runtime.bind_profile_runtime(cron, RUNTIME)
+    assert cron.skip_background_review is True
+    live = SimpleNamespace(api_mode="chat_completions", compression_enabled=True, skip_background_review=False)
+    external_runtime.bind_profile_runtime(live, RUNTIME)
+    assert live.skip_background_review is False
+
+
+def test_a_detached_fork_answers_on_the_profile_s_own_model():
+    """The review fork and /btw share the parent's session; on a runtime profile they must run on its
+    model, never take a turn on the external agent, whose session is the parent's."""
+    fork = SimpleNamespace(api_mode="chat_completions", compression_enabled=True, skip_background_review=True,
+                           _persist_disabled=True)
+    assert external_runtime.bind_profile_runtime(fork, RUNTIME) is None
+    assert not external_runtime.is_runtime_bound(fork) and fork.api_mode == "chat_completions"
+    parent = SimpleNamespace(api_mode="chat_completions", compression_enabled=True, skip_background_review=False)
+    external_runtime.bind_profile_runtime(parent, RUNTIME)
+    assert parent.api_mode == "external_runtime"
+    assert external_runtime.model_api_mode(parent) == "chat_completions"
+
+
+def test_the_main_runtime_reports_the_model_s_api_mode_while_bound(tmp_path):
+    _register(_Provider())
+    agent = _make_agent(tmp_path)
+    native = agent._current_main_runtime()["api_mode"]
+    external_runtime.bind_profile_runtime(agent, RUNTIME)
+    assert agent.api_mode == "external_runtime"
+    assert agent._current_main_runtime()["api_mode"] == native

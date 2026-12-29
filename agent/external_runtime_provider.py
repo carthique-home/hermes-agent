@@ -26,7 +26,8 @@ The external agent is not cut off from Hermes: :meth:`RuntimeHost.hermes_tools` 
 session's own tools (memory, skills, todo, clarify, delegation, kanban, cron, messaging, the
 profile's MCP servers and connectors) as an MCP server it can call back into while a turn runs
 (``agent/external_runtime_tools.py``), each call through the same approval gate and hooks as a
-tool Hermes's own loop calls.
+tool Hermes's own loop calls. :attr:`RuntimeTurnRequest.context` carries what Hermes would tell its own
+model about the profile and its person, :meth:`RuntimeHost.take_steer` the person's mid-turn ``/steer``.
 """
 
 from __future__ import annotations
@@ -105,6 +106,12 @@ class RuntimeHost(abc.ABC):
         cannot serve them."""
         return None
 
+    def take_steer(self) -> str:
+        """What the person added while this turn runs (Hermes's ``/steer``), taken: the text, or "" when
+        nothing is waiting. A provider polls it and hands the text to its agent mid-turn, as the native
+        loop does at its next tool boundary; a steer left untaken at the turn's end becomes the next turn."""
+        return ""
+
     @abc.abstractmethod
     def request_approval(self, tool: str, reason: str, rule_key: str) -> bool:
         """Put a permission the agent asks for to the person, through Hermes's approval gate.
@@ -149,6 +156,10 @@ class RuntimeTurnRequest:
     #: The session's prior transcript (role/content rows), for a provider starting a fresh external
     #: session that should not begin blind.
     history: Sequence[Mapping[str, Any]] = ()
+    #: What Hermes's own system prompt carries about this profile and its person: the persona
+    #: (SOUL.md), memory and user profile, and the skills index; "" when there is none. A provider
+    #: gives it to a fresh external session once, as standing context (a resumed one already has it).
+    context: str = ""
 
 
 @dataclass
@@ -174,6 +185,10 @@ class ExternalRuntimeProvider(ProviderBase):
 
     #: Whether turns may carry the room's bound files (:attr:`RuntimeTurnRequest.attachments`).
     accepts_attachments: bool = False
+    #: Whether Hermes's background memory/skill review follows this runtime's turns, as it follows
+    #: its own: a fork on the profile's own model reads the turn's transcript and saves what is worth
+    #: keeping. Off by default; a runtime whose agent keeps its own memory has no use for it.
+    background_review: bool = False
 
     def is_available(self) -> bool:
         """Whether this runtime can run here. MUST NOT make network calls. False fails the turn closed."""

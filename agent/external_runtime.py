@@ -57,7 +57,9 @@ def bind_profile_runtime(agent: Any, config: Mapping[str, Any] | None = None) ->
         except Exception:
             logger.debug("external_runtime: config unreadable; leaving the agent as it is", exc_info=True)
             return getattr(agent, "_external_runtime", None)
-    section = runtime_section(config)
+    # A detached fork of a runtime session (background review, /btw) answers on the profile's own
+    # model: it must never take a turn on the external agent, whose session belongs to the parent.
+    section = None if getattr(agent, "_persist_disabled", False) is True else runtime_section(config)
     previous = getattr(agent, "_external_runtime", None)
     if section is None:
         if previous is not None:
@@ -74,12 +76,32 @@ def bind_profile_runtime(agent: Any, config: Mapping[str, Any] | None = None) ->
     agent._external_runtime = dict(section)
     agent.api_mode = EXTERNAL_RUNTIME_API_MODE
     agent.compression_enabled = False
-    agent.skip_background_review = True
+    # Review follows only a provider that asks for it, and never where the agent was built without it (cron,
+    # a managed worker).
+    agent.skip_background_review = bool(agent._external_runtime_saved.get("skip_background_review")) \
+        or not _reviews_turns(section)
     return section
+
+
+def _reviews_turns(section: Mapping[str, Any]) -> bool:
+    """Whether the section's provider asks for Hermes's background review after its turns."""
+    from agent import external_runtime_registry as registry
+
+    provider = registry.get_provider(configured_provider_name(section) or "")
+    return bool(getattr(provider, "background_review", False))
 
 
 def is_runtime_bound(agent: Any) -> bool:
     return getattr(agent, "_external_runtime", None) is not None
+
+
+def model_api_mode(agent: Any) -> str:
+    """The api_mode of the agent's own model: what binding replaced, while bound. Anything that still
+    calls a model for a runtime session (the review fork, /btw, titles) runs on this."""
+    mode = str(getattr(agent, "api_mode", "") or "")
+    if mode != EXTERNAL_RUNTIME_API_MODE:
+        return mode
+    return str((getattr(agent, "_external_runtime_saved", None) or {}).get("api_mode") or "")
 
 
 # ── the live session, as a provider sees it ──────────────────────────────────
@@ -106,6 +128,7 @@ class _ExternalRuntimeHost(RuntimeHost):
         self._in_turn = propagate_context_to_thread(lambda fn, *args, **kwargs: fn(*args, **kwargs))
         self._plan_ids = 0
         self._reasoning_open = False
+        self._steered = False
 
     def emit_text(self, delta: str) -> None:
         if isinstance(delta, str) and delta:
@@ -208,6 +231,19 @@ class _ExternalRuntimeHost(RuntimeHost):
         except Exception:
             logger.warning("external runtime %s: Hermes tools could not be published", self._provider, exc_info=True)
             return None
+
+    def take_steer(self) -> str:
+        drain = getattr(self._agent, "_drain_pending_steer", None)
+        if drain is None:
+            return ""
+        try:
+            text = drain()
+        except Exception:
+            logger.debug("external runtime %s: steer drain raised", self._provider, exc_info=True)
+            return ""
+        if text:
+            self._steered = True
+        return text or ""
 
     def request_approval(self, tool: str, reason: str, rule_key: str) -> bool:
         try:
@@ -393,23 +429,60 @@ def _persist(agent: Any, rows: list[dict[str, Any]], messages: list[dict[str, An
         return False
 
 
-def _consume_interrupt(agent: Any, active: bool) -> tuple[bool, Any]:
+def _consume_interrupt(agent: Any, active: bool) -> tuple[bool, Any, Optional[str]]:
+    """``(interrupted, its message, the steer to hand back)``, the interrupt cleared. As at the native loop's
+    turn end, a /steer the provider never took becomes the next user turn (dropped after the person's Stop)."""
     interrupted = bool(active and getattr(agent, "_interrupt_requested", False))
     message = getattr(agent, "_interrupt_message", None) if interrupted else None
+    if callable(getattr(agent, "_settle_turn_end_steer", None)) or callable(getattr(agent, "_drain_pending_steer", None)):
+        try:
+            from agent.turn_interrupt_exit import settle_turn_end
+
+            return interrupted, message, settle_turn_end(agent).leftover
+        except Exception:
+            logger.debug("external runtime: turn-end steer settlement raised", exc_info=True)
     if interrupted:
         _call_guarded(getattr(agent, "clear_interrupt", None), "clear_interrupt raised")
-    return interrupted, message
+    return interrupted, message, None
 
 
 def _result(agent: Any, messages: list[dict[str, Any]], *, final_response: str, completed: bool, error: Any,
-            interrupt: tuple[bool, Any], api_calls: int, **extra: Any) -> dict[str, Any]:
-    user_interrupted, interrupt_message = interrupt
+            interrupt: tuple[bool, Any, Optional[str]], api_calls: int, **extra: Any) -> dict[str, Any]:
+    user_interrupted, interrupt_message, leftover_steer = interrupt
     return {
         "final_response": final_response, "messages": messages, "api_calls": api_calls,
         "completed": completed, "partial": not completed, "interrupted": user_interrupted,
         **({"interrupt_message": interrupt_message} if interrupt_message else {}),
+        **({"pending_steer": leftover_steer} if leftover_steer else {}),
         "error": error, **extra,
     }
+
+
+def _hermes_context(agent: Any) -> str:
+    """What Hermes's own system prompt carries about the profile and its person
+    (:attr:`RuntimeTurnRequest.context`): the persona, the skills index, memory and the user profile.
+    Each piece is the native prompt's own builder; one that fails is left out. A SOUL.md nobody wrote
+    (the seeded default, which says it is Hermes) is no persona of the external agent's."""
+    from agent import prompt_builder as pb
+    from agent import system_prompt as sp
+    from hermes_sdk.services import is_default_soul
+
+    def persona() -> list[Any]:
+        soul = pb.load_soul_md(None, home_override=sp._agent_home(agent))
+        return [soul] if isinstance(soul, str) and not is_default_soul(soul) else []
+
+    pieces = (
+        ("persona", persona),
+        ("skills", lambda: [sp._skills_prompt(agent)]),
+        ("memory", lambda: sp._memory_parts(agent)),
+    )
+    parts: list[str] = []
+    for label, build in pieces:
+        try:
+            parts.extend(p.strip() for p in build() if isinstance(p, str) and p.strip())
+        except Exception:
+            logger.debug("external runtime: %s context unavailable", label, exc_info=True)
+    return "\n\n".join(parts)
 
 
 def _content_parts(user_message: Any) -> tuple[Mapping[str, Any], ...]:
@@ -422,7 +495,8 @@ def _content_parts(user_message: Any) -> tuple[Mapping[str, Any], ...]:
 
 def run_external_runtime_turn(agent: Any, *, user_message: Any, messages: list[dict[str, Any]],
                            current_turn_user_idx: Any = None, turn_id: Any = None,
-                           effective_task_id: Any = None) -> dict[str, Any]:
+                           effective_task_id: Any = None, original_user_message: Any = None,
+                           should_review_memory: bool = False) -> dict[str, Any]:
     """Run this turn on the profile's runtime. The user's row is ALREADY in ``messages``."""
     section = getattr(agent, "_external_runtime", None) or {}
     provider, why = _resolve_provider(section)
@@ -446,12 +520,17 @@ def run_external_runtime_turn(agent: Any, *, user_message: Any, messages: list[d
             bot_protocol=_bot_protocol(agent),
             user_content=_content_parts(user_message) if provider.accepts_attachments else (),
             history=tuple(_prior_history(messages, current_turn_user_idx)),
+            context=_hermes_context(agent),
         )
         turn, failure = _provider_turn(provider, request, host, name)
     if failure is not None:
         return _result(agent, messages, final_response=failure, completed=False, error=failure,
                        interrupt=_consume_interrupt(agent, True), api_calls=0)
-    return _finish_turn(agent, messages, turn, host, name)
+    result = _finish_turn(agent, messages, turn, host, name)
+    _after_turn(agent, turn, messages, result["final_response"], steered=host._steered,
+                original_user_message=user_message if original_user_message is None else original_user_message,
+                should_review_memory=should_review_memory)
+    return result
 
 
 def _provider_turn(provider: ExternalRuntimeProvider, request: RuntimeTurnRequest, host: RuntimeHost,
@@ -486,6 +565,51 @@ def _finish_turn(agent: Any, messages: list[dict[str, Any]], turn: RuntimeTurnRe
     # The agent is the sole persister of this turn's rows (as on the codex path): a gateway re-write
     # would insert the user's row a second time.
     return _result(agent, messages, final_response=shown, completed=completed, error=turn.error,
-                   interrupt=(interrupt[0] or turn.interrupted, interrupt[1]), api_calls=1,
+                   interrupt=(interrupt[0] or turn.interrupted, interrupt[1], interrupt[2]), api_calls=1,
                    agent_persisted=True, external_runtime=name,
                    **({"usage": dict(turn.usage)} if turn.usage else {}))
+
+
+def _after_turn(agent: Any, turn: RuntimeTurnResult, messages: list[dict[str, Any]], final: str, *,
+                steered: bool, original_user_message: Any, should_review_memory: bool) -> None:
+    """What the native loop's finalizer does once a turn has reached the person, as the codex runtime
+    mirrors it: steers the agent took are marked read, external memory synced, the title settled, and
+    (where the provider asks, ``background_review``) the memory/skill review forked off the transcript."""
+    completed = not turn.interrupted and turn.error is None
+    if steered and completed:
+        from agent.interrupt_control import note_model_response
+
+        _call_guarded(note_model_response, "note_model_response raised", agent)
+    review_memory = review_skills = False
+    try:
+        from agent.background_review import with_owed_background_review
+        from agent.review_signals import restart_skill_review_count
+
+        agent._iters_since_skill = int(getattr(agent, "_iters_since_skill", 0) or 0) + int(turn.tool_iterations or 0)
+        if not getattr(agent, "skip_background_review", True):
+            review_memory = bool(should_review_memory)
+            review_skills = (0 < int(getattr(agent, "_skill_nudge_interval", 0) or 0) <= agent._iters_since_skill
+                             and "skill_manage" in (getattr(agent, "valid_tool_names", None) or ()))
+            if not turn.interrupted:  # an interrupted turn keeps its reviews due
+                if review_memory:
+                    agent._turns_since_memory = 0
+                if review_skills:
+                    restart_skill_review_count(agent)
+            review_memory, review_skills = with_owed_background_review(agent, review_memory, review_skills)
+    except Exception:
+        logger.debug("external runtime: review bookkeeping raised", exc_info=True)
+    if completed:
+        _call_guarded(getattr(agent, "_sync_external_memory_for_turn", None), "external memory sync raised",
+                      original_user_message=original_user_message, final_response=final, interrupted=False,
+                      messages=messages)
+    try:
+        from agent.title_generator import settle_title_from_answer
+        from agent.turn_context import start_deferred_title_upgrade
+
+        start_deferred_title_upgrade(agent)
+        settle_title_from_answer(agent, final, stopped=not completed)
+    except Exception:
+        logger.debug("external runtime: title settlement raised", exc_info=True)
+    if final and not turn.interrupted and (review_memory or review_skills):
+        _call_guarded(getattr(agent, "_spawn_background_review", None), "background review spawn raised",
+                      messages_snapshot=list(messages), review_memory=review_memory, review_skills=review_skills)
