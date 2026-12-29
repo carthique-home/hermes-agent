@@ -1,0 +1,50 @@
+tests/agent/test_external_runtime.py
+  s_dfa659900be928::t_2a2d3e7a556d67 13-15
+  s_dfa659900be928::t_cd89e2d66ebb25 632-646
+  s_dfa659900be928::t_8442deb3628812 609-610,613
+  s_dfa659900be928::t_685307762c0768 649-650
+  s_dfa659900be928::t_33629ac8a57f0c 595-608,611-612,614-631,647-648,651-691
+VANTAGE.md
+  s_dfa659900be928::t_eaad54206c3442 36
+agent/external_runtime_provider.py
+  s_dfa659900be928::t_f526f5baee08be 188-191
+  s_dfa659900be928::t_4c733726636232 109-114
+  s_dfa659900be928::t_1f3b66123ce38c 159-162
+  s_dfa659900be928::t_78ef852f44faef 29-30
+agent/conversation_loop.py
+  s_dfa659900be928::t_22280b90fca4ee 1633-1635
+agent/external_runtime.py
+  s_dfa659900be928::t_fbc73fdb0bcfc2 432-434,437-443,446,450-451,456,461-463,466-467,469,474,476-485
+  s_dfa659900be928::t_d49f519492c9dc 86-93,98-104
+  s_dfa659900be928::t_21e93ded559b55 60-62
+  s_dfa659900be928::t_c66b4fa014f310 523,529-533
+  s_dfa659900be928::t_0a399a3ee9ce57 464-465,468,470-473,475
+  s_dfa659900be928::t_1a5b39434a6679 498-499
+  s_dfa659900be928::t_71aa65e997a057 235-247
+  s_dfa659900be928::t_b23e3cf77eec3a 79-82
+  s_dfa659900be928::t_c52c2962887f97 131
+  s_dfa659900be928::t_6317f3fa3f8cc5 568,571-615
+  s_dfa659900be928::t_37a23e31a8c902 105-106
+  s_dfa659900be928::t_fb719cd6473336 486-487
+run_agent.py
+  s_dfa659900be928::t_c1c40d3af9bf45 580-582,586-588
+agent/interrupt_control.py
+  s_dfa659900be928::t_2f9474ec74ea28 745,749-750
+  s_dfa659900be928::t_a99ba69214c966 744,746-748
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.24",
+  "base_commit_sha": "7a763d33ab8cae1aa76190cfe51ba1f202189cd5",
+  "prompts": {},
+  "sessions": {
+    "s_dfa659900be928": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "86299d5c-c65a-47d3-9d12-162eec34e668",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Karthik Shankar <kashankar@paloaltonetworks.com>"
+    }
+  }
+}
