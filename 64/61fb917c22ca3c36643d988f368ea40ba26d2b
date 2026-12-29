@@ -1,0 +1,27 @@
+hermes_cli/webapp_sign_in.py
+  s_f02b25f9ec860d::t_43a6f377068ddb 181-220
+VANTAGE.md
+  s_f02b25f9ec860d::t_773c70ad309fe4 28
+hermes_cli/config_defaults.py
+  s_f02b25f9ec860d::t_759d4b1ed9a165 1003-1007
+tests/hermes_cli/test_webapp_deployment_session_token.py
+  s_f02b25f9ec860d::t_eb38885c495cca 123-125
+  s_f02b25f9ec860d::t_ce45451d1263d2 147
+  s_f02b25f9ec860d::t_19e0d78ca95b04 92-122,126-146,148-184
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.24",
+  "base_commit_sha": "6461fb917c22ca3c36643d988f368ea40ba26d2b",
+  "prompts": {},
+  "sessions": {
+    "s_f02b25f9ec860d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7e109cfb-dcf3-4678-86d6-d346a5f8304e",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Karthik Shankar <kashankar@paloaltonetworks.com>"
+    }
+  }
+}
