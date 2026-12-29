@@ -1,0 +1,36 @@
+hermes_cli/dashboard_auth/completed_callbacks.py
+  s_dfa659900be928::t_14c40fcead05aa 38-39,42
+  s_dfa659900be928::t_a7fc9043cc08d6 10-19
+VANTAGE.md
+  s_dfa659900be928::t_d5742710303652 16-17
+  s_dfa659900be928::t_2a341ede8358bd 31
+hermes_cli/dashboard_auth/routes.py
+  s_dfa659900be928::t_bf1cc559784237 543-544
+  s_dfa659900be928::t_ebef9f91bc7611 27
+  s_dfa659900be928::t_2962f1b9fbe6d4 476-480,485-489
+  s_dfa659900be928::t_d21f3bc3f64ab8 465-471
+tests/hermes_cli/test_dashboard_auth_native_flow.py
+  s_dfa659900be928::t_cbcd3b752da8ad 175-176,182,184-216,223-226,229-230
+  s_dfa659900be928::t_5451ba188f0933 227-228
+tests/hermes_cli/test_webapp_loopback_login.py
+  s_dfa659900be928::t_2a29cfda53773b 235-236
+  s_dfa659900be928::t_366499d5ea2c2e 220-224
+hermes_cli/dashboard_auth/native_flow.py
+  s_dfa659900be928::t_69dfad667a55f0 146-154
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.24",
+  "base_commit_sha": "3160deb63ca314e5cd39452c42cc16ef63dc4779",
+  "prompts": {},
+  "sessions": {
+    "s_dfa659900be928": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "86299d5c-c65a-47d3-9d12-162eec34e668",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Karthik Shankar <kashankar@paloaltonetworks.com>"
+    }
+  }
+}
