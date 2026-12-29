@@ -172,29 +172,62 @@ def _walk_native_login(client, *, redirect_uri, challenge, state="cli-state"):
     return loop_qs["code"][0], loop_qs["state"][0]
 
 
-def test_repeated_native_callback_points_back_to_the_app_without_redeeming_again(gated_client):
-    """A second tab opening the same ``/auth/callback`` (Android custom tab, #147738) must not
-    re-redeem the provider's single-use code and show its invalid_grant error: it gets a
-    "return to the app" page, no second loopback code, and the app's code still redeems. The
-    client's cookie jar honours the first response's PKCE-cookie deletion, as a browser does."""
-    verifier, challenge = _make_pkce()
-    r = gated_client.get("/auth/native/authorize", params={
+def _first_native_callback(client, challenge):
+    r = client.get("/auth/native/authorize", params={
         "provider": "stub", "code_challenge": challenge, "code_challenge_method": "S256",
         "redirect_uri": "http://127.0.0.1:53999/cb", "state": "app-state"})
     assert r.status_code == 302, r.text
     cb_qs = parse_qs(urlparse(r.headers["location"]).query)
     params = {"code": cb_qs["code"][0], "state": cb_qs["state"][0]}
-    first = gated_client.get("/auth/callback", params=params)
+    first = client.get("/auth/callback", params=params)
     assert first.status_code == 302, first.text
+    return params, first
+
+
+def test_repeated_native_callback_resends_the_apps_unredeemed_code(gated_client):
+    """A repeat of ``/auth/callback`` (#147738) never re-redeems the provider's single-use code.
+    While the app has not redeemed its one-time code — the first answer's hop to its loopback was
+    lost — the repeat sends the SAME redirect again (same code, never a new one) and sets no
+    session; that code still redeems once. The client's cookie jar honours the first response's
+    PKCE-cookie deletion, as a browser does."""
+    verifier, challenge = _make_pkce()
+    params, first = _first_native_callback(gated_client, challenge)
+
+    for _ in range(2):
+        repeat = gated_client.get("/auth/callback", params=params)
+        assert repeat.status_code == 302, repeat.text
+        assert repeat.headers["location"] == first.headers["location"]
+        assert "hermes_session_at" not in repeat.headers.get("set-cookie", "")
+
+    gw_code = parse_qs(urlparse(first.headers["location"]).query)["code"][0]
+    tok = gated_client.post("/auth/native/token", json={"code": gw_code, "code_verifier": verifier})
+    assert tok.status_code == 200, tok.text
+    again = gated_client.post("/auth/native/token", json={"code": gw_code, "code_verifier": verifier})
+    assert again.status_code == 400, "a code resent to the app still redeems only once"
+
+
+def test_repeated_native_callback_points_back_to_the_app_once_the_code_is_used(gated_client):
+    """Once the app has redeemed its code (or it expired) a repeat gets the "return to the app"
+    page: no redirect, no session."""
+    verifier, challenge = _make_pkce()
+    params, first = _first_native_callback(gated_client, challenge)
+    gw_code = parse_qs(urlparse(first.headers["location"]).query)["code"][0]
+    assert gated_client.post("/auth/native/token",
+                             json={"code": gw_code, "code_verifier": verifier}).status_code == 200
 
     repeat = gated_client.get("/auth/callback", params=params)
     assert repeat.status_code == 200, repeat.text
     assert "return to the app" in repeat.text.lower() and "signed in" not in repeat.text.lower()
     assert "location" not in repeat.headers and "hermes_session_at" not in repeat.headers.get("set-cookie", "")
 
-    gw_code = parse_qs(urlparse(first.headers["location"]).query)["code"][0]
-    tok = gated_client.post("/auth/native/token", json={"code": gw_code, "code_verifier": verifier})
-    assert tok.status_code == 200, tok.text
+
+def test_repeated_native_callback_after_the_code_expired_points_back_to_the_app(gated_client, monkeypatch):
+    _verifier, challenge = _make_pkce()
+    params, _first = _first_native_callback(gated_client, challenge)
+    later = native_flow._now(None) + native_flow._CODE_TTL_SECONDS + 1
+    monkeypatch.setattr(native_flow, "_now", lambda now=None: later if now is None else now)
+    repeat = gated_client.get("/auth/callback", params=params)
+    assert repeat.status_code == 200 and "location" not in repeat.headers, repeat.text
 
 
 

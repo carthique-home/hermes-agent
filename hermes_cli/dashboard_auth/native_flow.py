@@ -143,6 +143,15 @@ def complete_pending(broker_state: str, *, session: Session, now: Optional[int] 
     return gw_code
 
 
+def is_unredeemed(code: str, *, now: Optional[int] = None) -> bool:
+    """Whether *code* was minted here and is neither redeemed nor expired, so the app that holds
+    its PKCE verifier can still redeem it (a repeated callback may hand it over again)."""
+    now = _now(now)
+    with _lock:
+        issued = _issued.get(code)
+        return issued is not None and issued.expires_at >= now
+
+
 def redeem_code(*, code: str, code_verifier: str, now: Optional[int] = None) -> _IssuedCode:
     """Verify PKCE + consume a gateway code; return its entry (the bound session). The entry is popped
     BEFORE the PKCE check so a wrong verifier cannot be retried (no oracle, no replay)."""

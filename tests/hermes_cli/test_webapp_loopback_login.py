@@ -217,10 +217,11 @@ def test_loopback_webapp_oauth_callback_refuses_without_setting_cookies(loopback
                        for name in browser.cookies.keys())
 
 
-def test_loopback_webapp_repeated_native_callback_points_back_to_the_app(loopback_webapp):
-    """A repeat of a completed native sign-in's callback on the loopback Webapp (#147738) points
-    back to the app, though the first callback used up the broker the native exemption needs and
-    cleared the PKCE cookie (the browser's jar honours that deletion)."""
+def test_loopback_webapp_repeated_native_callback_reaches_the_app(loopback_webapp):
+    """A repeat of a completed native sign-in's callback on the loopback Webapp (#147738) is sent
+    to the app again (the same code) while the app has not redeemed it, though the first callback
+    used up the broker the native exemption needs and cleared the PKCE cookie (the browser's jar
+    honours that deletion)."""
     browser = loopback_webapp.browser()
     r = browser.get("/auth/native/authorize", params={
         "provider": "stub", "code_challenge": "c" * 43, "code_challenge_method": "S256",
@@ -231,9 +232,8 @@ def test_loopback_webapp_repeated_native_callback_points_back_to_the_app(loopbac
     assert first.status_code == 302 and first.headers["location"].startswith("http://127.0.0.1:53999/cb")
 
     again = browser.get(f"/auth/callback?{callback.query}", follow_redirects=False)
-    assert again.status_code == 200, again.text
-    assert "return to the app" in again.text.lower() and "signed in" not in again.text.lower()
-    assert "location" not in again.headers
+    assert again.status_code == 302, again.text
+    assert again.headers["location"] == first.headers["location"]
 
 
 @pytest.mark.parametrize("provider", ["basic", "stub"])

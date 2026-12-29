@@ -7,8 +7,16 @@ error was what the visible tab showed although the sign-in had worked. ``routes.
 records each completed ``state`` here (the random value it minted into its own PKCE cookie, checked
 against the query first) and answers a repeat without redeeming the code again. The repeat is
 recognised by ``state`` alone: the first callback's response already deleted the PKCE cookie, so a
-browser that honours that sends none. Only digests of ``state`` and the browser sign-in's landing
-path are kept, for :data:`TTL_SECONDS`; nothing here grants a session.
+browser that honours that sends none. Only digests of ``state``, the browser sign-in's landing
+path and the native sign-in's redirect to the app are kept, for :data:`TTL_SECONDS`; nothing here
+grants a session. The redirect carries the app's one-time code, which stays as harmless as it is
+in ``native_flow``'s own store: single use, bound to the app's PKCE verifier, gone with its TTL.
+
+A repeat can also arrive INSTEAD of the browser following the first answer: the iOS app's sign-in
+sheet loads the callback again within seconds, the first answer's hop to the app's loopback is
+lost, and the app never sees its code (#147738: ``native_code_issued`` and then nothing). So while
+that code is unredeemed the repeat sends the same redirect again — never a new code — and only
+once it is redeemed or expired does the repeat get the "return to the app" page.
 """
 from __future__ import annotations
 
@@ -27,9 +35,11 @@ _MAX_ENTRIES = 1024
 @dataclass(frozen=True)
 class CompletedSignIn:
     """What a repeat of a completed callback needs: whether the sign-in was native (the app
-    holds it) and, for a browser sign-in, the landing URL its first callback redirected to."""
+    holds it) and, for a browser sign-in, the landing URL its first callback redirected to; for a
+    native one, the loopback redirect (with the app's one-time code) it answered with."""
     native: bool
     landing: str = ""
+    app_redirect: str = ""
 
 
 _lock = threading.Lock()

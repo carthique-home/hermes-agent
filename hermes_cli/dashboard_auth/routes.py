@@ -24,7 +24,7 @@ import threading
 import time
 from collections import OrderedDict, deque
 from typing import Any, Deque, Dict, Optional
-from urllib.parse import quote, unquote, urlencode, urlparse, urlsplit, urlunparse
+from urllib.parse import parse_qs, quote, unquote, urlencode, urlparse, urlsplit, urlunparse
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
@@ -462,18 +462,31 @@ async def auth_native_authorize(
     return resp
 
 
+def _unredeemed_app_code(app_redirect: str) -> bool:
+    """Whether the loopback redirect a native sign-in answered with carries a one-time code the
+    app has yet to redeem (and that has not expired)."""
+    code = (parse_qs(urlsplit(app_redirect).query).get("code") or [""])[0] if app_redirect else ""
+    return bool(code) and native_flow.is_unredeemed(code)
+
+
 def _repeated_callback(request: Request, state: str):
     """The answer to a callback whose sign-in already completed (``completed_callbacks``), or
     ``None``. Recognised by the server-minted *state* alone: the first callback's response
     deleted the PKCE cookie, so a browser honouring that sends none. Never redeems the
-    provider's single-use code again and sets no session: a native sign-in's tab points back to
-    the app, a browser's goes to the landing page the first callback chose. Checked before the
-    loopback Webapp's refusal, whose native exemption needs the broker the first callback used up."""
+    provider's single-use code again and sets no session: a native sign-in's tab is sent to the app
+    again while the app has not redeemed its code (the first answer's hop to it was lost), and
+    otherwise points back to the app; a browser's goes to the landing page the first callback
+    chose. Checked before the loopback Webapp's refusal, whose native exemption needs the broker
+    the first callback used up."""
     done = completed_callbacks.completed(state) if state else None
     if done is None:
         return None
     _log.info("dashboard-auth: repeated /auth/callback for a completed sign-in; not redeemed again")
-    if done.native:
+    if done.native and _unredeemed_app_code(done.app_redirect):
+        # The same redirect, never a new code: only the app's PKCE verifier redeems it.
+        _log.info("dashboard-auth: the app has not redeemed its code; sending it the same redirect again")
+        resp = RedirectResponse(url=done.app_redirect, status_code=302, headers=_NO_STORE)
+    elif done.native:
         resp = HTMLResponse(render_native_sign_in_done_html(), headers=_NO_STORE)
     else:
         resp = RedirectResponse(url=done.landing, status_code=302)
@@ -527,7 +540,8 @@ async def auth_callback(
     _clear_pkce(resp, request)
     # Clear the one-shot auto-SSO loop-guard so it never suppresses a future silent attempt.
     clear_sso_attempt_cookie(resp, prefix=_prefix(request), gateway=webapp_sign_in.cookie_gateway(request))
-    completed_callbacks.record(state, completed_callbacks.CompletedSignIn(native=native, landing="" if native else target))
+    completed_callbacks.record(state, completed_callbacks.CompletedSignIn(
+        native=native, landing="" if native else target, app_redirect=target if native else ""))
     return resp
 
 
