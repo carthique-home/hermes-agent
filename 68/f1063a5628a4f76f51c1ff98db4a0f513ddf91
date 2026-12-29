@@ -1,0 +1,37 @@
+tests/tools/test_delegation_profile_route.py
+  s_dfa659900be928::t_8e28d06f846246 72-87
+tests/hermes_cli/test_kanban_worker_model_preflight.py
+  s_dfa659900be928::t_4547f736eadd0a 95-109
+agent/subagents/routes.py
+  s_dfa659900be928::t_207960ea9aef55 223-230
+  s_dfa659900be928::t_43155817dd82fd 31-33
+tests/hermes_cli/test_kanban_dispatch_claim_allowlist.py
+  s_dfa659900be928::t_9246b9522936c9 72-97
+VANTAGE.md
+  s_dfa659900be928::t_f01e4209f0bdf1 17-20
+  s_dfa659900be928::t_e0bc4e7b2c052d 35-36
+hermes_cli/kanban_db_dispatch.py
+  s_dfa659900be928::t_b3fd55eb53e028 1601-1608
+  s_dfa659900be928::t_617e92b687481c 1568-1569
+  s_dfa659900be928::t_e284867fe8a217 1545,1550-1553
+  s_dfa659900be928::t_db2495bc2ed203 1554-1555
+  s_dfa659900be928::t_ffc882b51a66b0 1570
+hermes_cli/kanban_worker_preflight.py
+  s_dfa659900be928::t_4c80b50842372e 24-28
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.24",
+  "base_commit_sha": "68f1063a5628a4f76f51c1ff98db4a0f513ddf91",
+  "prompts": {},
+  "sessions": {
+    "s_dfa659900be928": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "86299d5c-c65a-47d3-9d12-162eec34e668",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Karthik Shankar <kashankar@paloaltonetworks.com>"
+    }
+  }
+}
