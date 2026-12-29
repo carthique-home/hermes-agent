@@ -79,6 +79,15 @@ class RuntimeHost(abc.ABC):
     def emit_reasoning(self, delta: str) -> None:
         """Stream a chunk of the agent's thinking, where a surface shows reasoning."""
 
+    def emit_reasoning_done(self, text: str) -> None:
+        """One block of the agent's thinking is over: *text* is all of it (surfaces that show reasoning
+        per block, rather than streamed, get it here)."""
+
+    def emit_status(self, text: str) -> None:
+        """The turn's live status line ("⏳ waiting on <agent> — <what it is doing>…"; "" clears it):
+        what every surface shows while no reply streams, as it does during a native turn's model wait.
+        Surfaces recognise the ``⏳ waiting on`` / ``⏳ still waiting on`` forms as a named wait."""
+
     def emit_plan(self, entries: Sequence[Mapping[str, Any]]) -> None:
         """Show the agent's current plan as the session's task list: the WHOLE plan each time, entries
         of ``{content, status}`` with status ``pending``, ``in_progress`` or ``completed``."""

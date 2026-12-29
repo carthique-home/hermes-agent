@@ -354,6 +354,30 @@ def test_reasoning_and_plan_reach_the_surfaces_as_hermes_s_own_do():
     assert cleared["todos"] == [] and cleared["revision"] >= done[3]["revision"] >= 1
 
 
+def test_a_runtime_turn_gives_every_surface_the_signals_a_native_turn_does():
+    """The status line (thinking_callback), reasoning start and block (reasoning.available, which the
+    API stream carries), tool generation, and tool events with their call ids."""
+    seen = []
+    host, _ = _host(_touch_activity=lambda *_: None, thinking_callback=lambda t: seen.append(("status", t)),
+                    reasoning_started_callback=lambda: seen.append(("reasoning.started",)),
+                    _fire_reasoning_delta=lambda t: seen.append(("delta", t)),
+                    tool_gen_callback=lambda name: seen.append(("generating", name)),
+                    tool_progress_callback=lambda *a, **k: seen.append(("progress", a[0], a[1], k.get("tool_call_id"))),
+                    tool_start_callback=lambda *a: None, tool_complete_callback=lambda *a: None)
+    host.emit_status("⏳ waiting on worker-1…")
+    host.emit_reasoning("hm")
+    host.emit_reasoning("m")
+    host.emit_reasoning_done("hmm")
+    host.emit_reasoning("again")
+    host.emit_tool("t9", "run cell", "started")
+    host.emit_tool("t9", "run cell", "completed", detail="2")
+    host.emit_status("")
+    assert seen == [("status", "⏳ waiting on worker-1…"), ("reasoning.started",), ("delta", "hm"), ("delta", "m"),
+                    ("progress", "reasoning.available", "_thinking", None), ("reasoning.started",), ("delta", "again"),
+                    ("generating", "run cell"), ("progress", "tool.started", "run cell", "t9"),
+                    ("progress", "tool.completed", "run cell", "t9"), ("status", "")]
+
+
 def test_tool_args_reach_the_cards():
     seen = []
     host, _ = _host(_touch_activity=lambda *_: None, tool_progress_callback=lambda *a, **k: None,

@@ -105,6 +105,7 @@ class _ExternalRuntimeHost(RuntimeHost):
         self._publish_tools = publish_tools
         self._in_turn = propagate_context_to_thread(lambda fn, *args, **kwargs: fn(*args, **kwargs))
         self._plan_ids = 0
+        self._reasoning_open = False
 
     def emit_text(self, delta: str) -> None:
         if isinstance(delta, str) and delta:
@@ -119,14 +120,16 @@ class _ExternalRuntimeHost(RuntimeHost):
         _call_guarded(getattr(self._agent, "_touch_activity", None), "_touch_activity raised",
                       f"external runtime {self._provider}: tool {status}")
         if status == "started":
+            # The native loop's order: the call is being generated, then it starts.
+            _call_guarded(getattr(self._agent, "tool_gen_callback", None), "tool_gen_callback raised", name)
             _call_guarded(getattr(self._agent, "tool_progress_callback", None), "tool_progress_callback raised",
-                          "tool.started", name, detail or None, shown)
+                          "tool.started", name, detail or None, shown, tool_call_id=tool_id)
             _call_guarded(getattr(self._agent, "tool_start_callback", None), "tool_start_callback raised",
                           tool_id, name, shown)
         elif status in ("completed", "failed"):
             _call_guarded(getattr(self._agent, "tool_progress_callback", None), "tool_progress_callback raised",
                           "tool.completed", name, None, None, duration=None, is_error=status == "failed",
-                          result=detail)
+                          result=detail, tool_call_id=tool_id)
             _call_guarded(getattr(self._agent, "tool_complete_callback", None), "tool_complete_callback raised",
                           tool_id, name, shown, detail)
 
@@ -139,7 +142,24 @@ class _ExternalRuntimeHost(RuntimeHost):
         if isinstance(delta, str) and delta:
             _call_guarded(getattr(self._agent, "_touch_activity", None), "_touch_activity raised",
                           f"external runtime {self._provider}: reasoning")
+            if not self._reasoning_open:
+                # As the native loop does when a reasoning block begins: surfaces mark the turn thinking.
+                self._reasoning_open = True
+                _call_guarded(getattr(self._agent, "reasoning_started_callback", None),
+                              "reasoning_started_callback raised")
             _call_guarded(getattr(self._agent, "_fire_reasoning_delta", None), "_fire_reasoning_delta raised", delta)
+
+    def emit_reasoning_done(self, text: str) -> None:
+        self._reasoning_open = False
+        if isinstance(text, str) and text.strip():
+            _call_guarded(getattr(self._agent, "tool_progress_callback", None), "tool_progress_callback raised",
+                          "reasoning.available", "_thinking", text.strip()[:4000], None)
+
+    def emit_status(self, text: str) -> None:
+        if isinstance(text, str):
+            _call_guarded(getattr(self._agent, "_touch_activity", None), "_touch_activity raised",
+                          f"external runtime {self._provider}: status")
+            _call_guarded(getattr(self._agent, "thinking_callback", None), "thinking_callback raised", text[:300])
 
     def emit_plan(self, entries: Sequence[Mapping[str, Any]]) -> None:
         """The plan as a todo snapshot, the shape every surface already renders for Hermes's own todo
