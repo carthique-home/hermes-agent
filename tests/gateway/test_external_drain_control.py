@@ -138,6 +138,34 @@ class TestMarkerMaxAge:
         # The suppression flag of an expired orphan is likewise ignored.
         assert dc.drain_notification_suppressed() is False
 
+    def test_a_marker_can_shorten_its_own_life_but_never_extend_it(self, home):
+        # A supervisor that re-writes the marker on every poll (a session controller draining a
+        # sandbox before a pause) gives it a short life: if the supervisor goes away without
+        # cancelling (a lost status write, a restart), the gateway takes turns again in a minute,
+        # not in an hour. Measured live: a leaked marker left a person's Hermes refusing turns.
+        from datetime import datetime, timedelta
+
+        def aged(seconds, **kw):
+            dc.write_drain_request(principal="vantage-session-controller", **kw)
+            body = dc.read_drain_request()
+            body["requested_at"] = (datetime.now(UTC) - timedelta(seconds=seconds)).isoformat()
+            dc.drain_request_path().write_text(json.dumps(body), encoding="utf-8")
+
+        aged(30, max_age_s=60)
+        assert dc.drain_requested() is True
+        aged(61, max_age_s=60)
+        assert dc.drain_requested() is False, "past its own max_age_s"
+        aged(61)
+        assert dc.drain_requested() is True, "no max_age_s: the hour-long bound"
+        for bogus in (0, -5, True, "60", dc.DRAIN_REQUEST_MAX_AGE_SECONDS * 10):
+            body = dc.read_drain_request()
+            body["max_age_s"] = bogus
+            body["requested_at"] = (datetime.now(UTC) - timedelta(seconds=120)).isoformat()
+            dc.drain_request_path().write_text(json.dumps(body), encoding="utf-8")
+            assert dc.drain_requested() is True, f"{bogus!r} cannot shorten or extend the bound"
+        assert dc.request_drain(max_age_s=45)["draining"] is True
+        assert dc.read_drain_request()["max_age_s"] == 45.0
+
     def test_marker_without_timestamp_still_honoured(self, home):
         # Leniency contract: no requested_at (legacy/corrupt body) must fail
         # toward quiescing, exactly like the epoch check.

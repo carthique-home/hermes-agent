@@ -150,7 +150,8 @@ def drain_request_path(home: Optional[Path] = None) -> Path:
 
 
 def write_drain_request(
-    *, principal: str = "drain-control", suppress_notification: bool = False, home: Optional[Path] = None
+    *, principal: str = "drain-control", suppress_notification: bool = False, home: Optional[Path] = None,
+    max_age_s: Optional[float] = None,
 ) -> dict[str, Any]:
     """Write the begin-drain marker atomically; returns the payload.
 
@@ -159,11 +160,16 @@ def write_drain_request(
     broadcast (the per-session interrupt ping is never suppressed); which drains
     are quiet is the caller's policy.  Stamped with the instantiation epoch so a
     copy surviving a machine restart on the durable volume reads as stale.
+    ``max_age_s`` shortens this marker's life below :data:`DRAIN_REQUEST_MAX_AGE_SECONDS`
+    for a caller that keeps re-writing it while it drains (a supervisor's poll): if that
+    caller goes away without cancelling, the gateway takes turns again that much sooner.
     """
     payload = {
         "action": "drain", "requested_at": datetime.now(UTC).isoformat(), "principal": principal,
         "epoch": current_instantiation_epoch(), "suppress_notification": bool(suppress_notification),
     }
+    if max_age_s is not None:
+        payload["max_age_s"] = float(max_age_s)
     atomic_json_write(drain_request_path(home), payload)
     return payload
 
@@ -182,10 +188,11 @@ def clear_drain_request(*, home: Optional[Path] = None) -> bool:
 
 def request_drain(
     *, principal: str = "drain-control", suppress_notification: bool = False, home: Optional[Path] = None,
+    max_age_s: Optional[float] = None,
 ) -> dict[str, Any]:
     """Write the drain marker and return the canonical response shared by HTTP and socket callers."""
     payload = write_drain_request(
-        principal=principal, suppress_notification=bool(suppress_notification), home=home,
+        principal=principal, suppress_notification=bool(suppress_notification), home=home, max_age_s=max_age_s,
     )
     return {
         "ok": True,
@@ -272,16 +279,25 @@ def _marker_is_expired(body: dict[str, Any]) -> bool:
     if requested_at is None:
         return False
     age = (datetime.now(UTC) - requested_at).total_seconds()
-    if age <= DRAIN_REQUEST_MAX_AGE_SECONDS:
+    if age <= _marker_max_age(body):
         return False
     if _expiry_logged_for != raw:
         _expiry_logged_for = raw
         _log.warning(
             "drain-control: ignoring expired drain marker (requested_at=%s, age=%.0fs > max %.0fs, principal=%s) "
             "— the drain that wrote it was never cancelled; treating as stale so the gateway keeps accepting turns.",
-            raw, age, DRAIN_REQUEST_MAX_AGE_SECONDS, body.get("principal"),
+            raw, age, _marker_max_age(body), body.get("principal"),
         )
     return True
+
+
+def _marker_max_age(body: dict[str, Any]) -> float:
+    """The marker's own ``max_age_s`` when it is a positive number under the bound, else the bound: a
+    marker can only shorten its life, never extend it past :data:`DRAIN_REQUEST_MAX_AGE_SECONDS`."""
+    own = body.get("max_age_s")
+    if isinstance(own, (int, float)) and not isinstance(own, bool) and 0 < own < DRAIN_REQUEST_MAX_AGE_SECONDS:
+        return float(own)
+    return DRAIN_REQUEST_MAX_AGE_SECONDS
 
 
 def _active_drain_body(home: Optional[Path]) -> Optional[dict[str, Any]]:
