@@ -12,6 +12,7 @@ settles the same way, and that chat is told in place that the turn was stopped a
 paused FIFO there only looked dead: the one way out (``/discard``) was a command most chat users
 never learn, while every later message was saved and never answered (#164405, #166028). The person
 keeps the decision the fence protected: nothing re-runs, and they can send the request again.
+A phone app message (:func:`is_mobile_turn`) settles the same way, told through its transcript.
 Desktop, TUI and API turns keep the pause, where Retry / Discard live beside the lost turn.
 
 A hosted-room member turn (:func:`is_room_member_turn`) settles too: the room shows the lost turn and
@@ -54,6 +55,16 @@ def is_chat_message(row) -> bool:
     return 'native_text_v1' in payload and not str(row.get('request_id') or '').startswith('hosted:')
 
 
+def is_mobile_turn(row) -> bool:
+    """True for a message the phone app submitted (``surface_v1.client.kind: mobile``). It settles
+    like a chat message, but nothing can tell the phone in place: its transcript carries the notice,
+    which the app shows. Paused, it blocked the chat until /discard, which the app never offered (a
+    Bot Chat sat a day behind one)."""
+    client = ((row.get('payload') or {}).get('surface_v1') or {}).get('client') or {}
+    return isinstance(client, dict) and client.get('kind') == 'mobile' \
+        and not str(row.get('request_id') or '').startswith('hosted:')
+
+
 def is_room_member_turn(row) -> bool:
     """A hosted-room member turn, submitted by a room driver on the member's behalf: this gateway's own
     (``request_id`` ``hosted:<task,generation>``, committed only by ``HostedRoomAuthorityRPC.submit``) or
@@ -70,7 +81,7 @@ def _untold(row) -> bool:
 
 
 def _settles_itself(row) -> bool:
-    return _untold(row) or is_chat_message(row)
+    return _untold(row) or is_chat_message(row) or is_mobile_turn(row)
 
 
 def _notice(group):
@@ -263,12 +274,14 @@ async def settle_unattended_unknown(authority, ref) -> bool:
     settled = False
     for row, notice in _self_settling_unknown(rows):
         chat = not _untold(row)
+        # A phone message has no adapter to tell: its committed transcript notice is what it shows.
+        told = chat and not is_mobile_turn(row)
         try:
             # The single notice is scheduled from the shielded commit callback, with the committed
             # record, so cancelling this caller can never leave a settled turn with no notice.
             await authority.resolve_unknown_as_owner(
                 ref, row['admission_id'], row['generation'], notice=notice, owner_settle=chat,
-                on_commit=partial(_notify_committed, authority, ref, row, notice) if chat else None)
+                on_commit=partial(_notify_committed, authority, ref, row, notice) if told else None)
         except AuthorityRefusal as exc:
             if chat and exc.reason == 'stale_generation':
                 settled = True  # another caller won this exact transition and owns its notice
