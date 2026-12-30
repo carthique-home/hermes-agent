@@ -1,0 +1,25 @@
+gateway/session_unattended_unknown.py
+  s_dfa659900be928::t_94f84159afa672 58-67
+  s_dfa659900be928::t_39164231358359 84
+  s_dfa659900be928::t_fac8b3d8bfc5e9 15
+  s_dfa659900be928::t_4739f178c9bd8a 277-278,284
+tests/gateway/test_lost_mobile_turn_settles.py
+  s_dfa659900be928::t_c4db08e46d321a 1-89
+  s_dfa659900be928::t_901fdb9684f825 90-91
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.24",
+  "base_commit_sha": "9bfe2834df76d7c831fe68bf499b2281f0a6b2d1",
+  "prompts": {},
+  "sessions": {
+    "s_dfa659900be928": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "86299d5c-c65a-47d3-9d12-162eec34e668",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Karthik Shankar <kashankar@paloaltonetworks.com>"
+    }
+  }
+}
