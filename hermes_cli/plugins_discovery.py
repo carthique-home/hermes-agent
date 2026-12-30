@@ -330,9 +330,13 @@ def gate_manifest(
         if manifest.kind == "backend":
             return ManifestGate("load_now")
         # Bundled platforms register LAZILY: eagerly importing ~20 heavy SDKs added seconds to every `hermes`
-        # invocation. A deferred loader keeps every platform available on first use.
+        # invocation. A deferred loader keeps every platform available on first use. One that also hooks
+        # turns (``provides_hooks``) loads now: its hooks serve every turn of the home, whether or not its
+        # platform ever starts there, and deferred they never register. Found live: the mobile connector's
+        # reply push never fired for a profile's turns (a Bot's Bot Chat), where only the default home
+        # starts the push platform (#78050 is the same gap for client tools).
         if manifest.kind == "platform":
-            return ManifestGate("defer")
+            return ManifestGate("load_now" if manifest.provides_hooks else "defer")
     if not plugin_listed(names, enabled):
         return _placeholder(
             f"not enabled in config (run `hermes plugins enable {lookup_key}` to activate)", logging.DEBUG,
