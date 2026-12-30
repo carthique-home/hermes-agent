@@ -52,6 +52,28 @@ def test_provider_wide_levels_cover_a_model_the_entry_does_not_list():
     assert _wired(ADAPTER, {"enabled": False, "effort": "none"}) == "none"  # thinking off stays off
 
 
+def test_the_deployed_shape_clamps_on_every_route_hermes_builds():
+    """vantage-hermes /etc/hermes: the provider named by ``model.provider``, its ``models`` a list, the
+    levels endpoint-wide. Found live: every request went out with ``medium`` and was refused (400)
+    before the reactive clamp retried — the declaring-entries filter dropped an entry whose only
+    declaration was endpoint-wide."""
+    from agent.reasoning_effort import declared_reasoning_efforts, effort_declaring_entries
+
+    home = Path(os.environ["HERMES_HOME"])
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "config.yaml").write_text(
+        f"model:\n  provider: vantage\n  default: {ADAPTER}\n"
+        f"providers:\n  vantage:\n    base_url: {BASE_URL}\n" + PROVIDER_WIDE + f"    models: [{ADAPTER}]\n")
+    assert len(effort_declaring_entries("custom", BASE_URL)) == 1
+    assert declared_reasoning_efforts("custom", ADAPTER, BASE_URL) == ("low", "high", "xhigh")
+    for name in ("custom", "vantage", PROFILE):
+        profile = get_provider_profile(name)
+        kwargs = ChatCompletionsTransport().build_kwargs(
+            ADAPTER, [{"role": "user", "content": "hi"}], tools=None, provider_profile=profile,
+            reasoning_config={"enabled": True, "effort": "medium"}, base_url=BASE_URL)
+        assert kwargs.get("reasoning_effort") == "low", name
+
+
 def test_provider_wide_levels_with_no_models_list_at_all():
     _write(PROVIDER_WIDE)
     assert _wired(ADAPTER, {"enabled": True, "effort": "minimal"}) == "low"

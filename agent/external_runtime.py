@@ -125,7 +125,8 @@ class _ExternalRuntimeHost(RuntimeHost):
         self._state: Optional[dict[str, Any]] = None
         self._state_changed = False
         self._publish_tools = publish_tools
-        self._in_turn = propagate_context_to_thread(lambda fn, *args, **kwargs: fn(*args, **kwargs))
+        # Concurrent: a permission and a question can be put to the person at the same time.
+        self._in_turn = propagate_context_to_thread(lambda fn, *args, **kwargs: fn(*args, **kwargs), concurrent=True)
         self._plan_ids = 0
         self._reasoning_open = False
         self._steered = False

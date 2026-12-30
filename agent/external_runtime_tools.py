@@ -295,7 +295,8 @@ def serving(agent: Any, *, profile: str, session_id: str, task_id: str) -> Itera
     def call_on_turn(name: str, args: dict, call_id: str) -> str:
         return invoke_tool(agent, name, args, task_id, tool_call_id=call_id)
 
-    run = propagate_context_to_thread(call_on_turn)
+    # The agent may call several tools at once, each on a thread of its own.
+    run = propagate_context_to_thread(call_on_turn, concurrent=True)
     published: list[str] = []
     registered: list[str] = []
 

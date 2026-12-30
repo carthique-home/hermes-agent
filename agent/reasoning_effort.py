@@ -315,10 +315,15 @@ def effort_declaring_entries(
             e for e in entries
             if custom_provider_aliases(str(e.get("name") or ""), str(e.get("provider_key") or "")) & wanted
         ]
+    # Declared per model (``models.<model>.reasoning_efforts``) or for the whole endpoint (the entry's own
+    # ``reasoning_efforts``, read by _declared_model_efforts); an endpoint-wide declaration's ``models`` is
+    # often a list, which names models and declares nothing.
     return [
         e for e in entries
-        if isinstance(e, dict) and isinstance(models := e.get("models"), dict)
-        and any(isinstance(m, dict) and m.get("reasoning_efforts") for m in models.values())
+        if isinstance(e, dict) and (
+            _normalize_declared_efforts(e.get("reasoning_efforts"))
+            or (isinstance(models := e.get("models"), dict)
+                and any(isinstance(m, dict) and m.get("reasoning_efforts") for m in models.values())))
     ]
 
 

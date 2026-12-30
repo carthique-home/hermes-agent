@@ -497,12 +497,18 @@ def capture_thread_callbacks() -> tuple:
         return ()
 
 
-def propagate_context_to_thread(target: Callable) -> Callable:
+def propagate_context_to_thread(target: Callable, *, concurrent: bool = False) -> Callable:
     """Wrap *target* to run with the *current* thread's ContextVars and per-thread prompt callbacks
     (approval, sudo, password-manager unlock).
 
     Fail-closed: if callback installation raises they stay ``None`` — dangerous commands are then
     denied by ``prompt_dangerous_approval`` and the gateway approval queue blocks.
+
+    One wrapper runs every call in ONE captured context, which a thread can enter only while no other
+    holds it: two calls at once fail ("cannot enter context: ... is already entered"). ``concurrent``
+    runs each call in its own copy of the captured context instead, for a wrapper called from several
+    threads at once (an external agent calling two of the session's tools in parallel; found live);
+    a ContextVar one call sets is then not seen by the next.
     """
     ctx = contextvars.copy_context()
     # (setter, parent callback) pairs; None when the callback API could not be captured.
@@ -533,7 +539,7 @@ def propagate_context_to_thread(target: Callable) -> Callable:
                     logger.debug("Failed to clear propagated approval/sudo callbacks",
                                  exc_info=True)
 
-        return ctx.run(_inner)
+        return (ctx.copy() if concurrent else ctx).run(_inner)
 
     return _runner
 

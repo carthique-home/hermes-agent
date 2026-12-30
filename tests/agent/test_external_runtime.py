@@ -479,6 +479,36 @@ def test_an_external_agent_calls_hermes_tools_back_during_the_turn_only(tmp_path
     assert is_error and "no turn running" in text and len(calls) == 1
 
 
+def test_an_agent_calls_two_hermes_tools_at_once(tmp_path, monkeypatch, _tools_root):
+    """Found live: an agent's parallel calls (skills_list beside another) both entered the turn's one
+    captured context, and the second failed with "cannot enter context: ... is already entered"."""
+    import threading
+    both_in = threading.Barrier(2, timeout=10)
+
+    def tool(agent, name, args, task_id, tool_call_id=None):
+        both_in.wait()                                    # both calls are inside a tool at the same time
+        return f'{{"{name}": true}}'
+    monkeypatch.setattr("agent.agent_runtime_helpers.invoke_tool", tool)
+
+    class Parallel(_Provider):
+        def run_turn(self, request, host):
+            token = host.hermes_tools().token
+            self.results = {}
+            threads = [threading.Thread(target=lambda n=n: self.results.update({n: _tools_root.call(token, n, {})}))
+                       for n in ("memory", "skills")]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+            return RuntimeTurnResult(final_text="ok")
+    p = _register(Parallel())
+    agent = _make_agent(tmp_path)
+    agent.tools = _TOOLS + [{"type": "function", "function": {"name": "skills", "description": "List skills",
+                                                                "parameters": {}}}]
+    assert _run(agent, RUNTIME)["completed"] is True
+    assert p.results == {"memory": ('{"memory": true}', False), "skills": ('{"skills": true}', False)}
+
+
 def test_the_tools_token_is_one_session_s_and_stable(tmp_path, monkeypatch, _tools_root):
     class Publishes(_Provider):
         tokens: list = []
