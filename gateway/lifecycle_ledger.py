@@ -66,15 +66,67 @@ def _proc_fields(path: str, wanted: dict[str, str]) -> dict[str, int]:
 
 def sample_memory() -> dict[str, Any]:
     """Cheap /proc snapshot (KiB): own RSS + MemTotal/MemAvailable + swap used.  Linux-only
-    (``{}`` elsewhere), never raises; the 30s heartbeat embeds it so OOM cycles are classifiable."""
+    (``{}`` elsewhere), never raises; the 30s heartbeat embeds it so OOM cycles are classifiable.
+
+    Under a cgroup memory limit (a container) ``/proc/meminfo`` is the NODE's, so the total and
+    available figures are bounded by the cgroup's (:func:`cgroup_memory`): the tighter of the two
+    is what decides whether this process is killed. Unbounded, a busy node read as "critical"
+    for a gateway using a third of its own limit, and kanban dispatch stopped starting workers."""
     sample = _proc_fields("/proc/self/status", {"VmRSS": "rss_kib"})
     mem = _proc_fields("/proc/meminfo", {"MemTotal": "mem_total_kib", "MemAvailable": "mem_available_kib",
                                          "SwapTotal": "SwapTotal", "SwapFree": "SwapFree"})
     swap_total, swap_free = mem.pop("SwapTotal", None), mem.pop("SwapFree", None)
-    sample.update(mem)
+    sample.update(bound_by_cgroup(mem, cgroup_memory()))
     if swap_total is not None and swap_free is not None:
         sample["swap_used_kib"] = swap_total - swap_free
     return sample
+
+
+_CGROUP_ROOT = Path("/sys/fs/cgroup")
+#: cgroup v1 writes "no limit" as a page-rounded maximum, not a word.
+_CGROUP_V1_UNLIMITED = 1 << 60
+
+
+def cgroup_memory(root: Optional[Path] = None) -> dict[str, int]:
+    """This process's cgroup memory limit and what is still usable under it, in KiB:
+    ``{"cgroup_limit_kib", "cgroup_available_kib"}``; ``{}`` with no limit or no cgroup (never raises).
+
+    Usable = limit - working set, the working set being usage less the inactive page cache the
+    kernel reclaims before it OOM-kills (as `kubectl top` and the kubelet's eviction count it).
+    cgroup v2 (``memory.max``) first, then v1 (``memory/memory.limit_in_bytes``)."""
+    base = _CGROUP_ROOT if root is None else root
+    for limit_file, usage_file, stat_file, inactive in (
+            ("memory.max", "memory.current", "memory.stat", "inactive_file"),
+            ("memory/memory.limit_in_bytes", "memory/memory.usage_in_bytes", "memory/memory.stat",
+             "total_inactive_file")):
+        try:
+            raw = (base / limit_file).read_text().strip()
+            usage = int((base / usage_file).read_text().strip())
+        except (OSError, ValueError):
+            continue
+        if raw == "max":
+            return {}
+        try:
+            limit = int(raw)
+        except ValueError:
+            return {}
+        if limit <= 0 or limit >= _CGROUP_V1_UNLIMITED:
+            return {}
+        reclaimable = _proc_fields(str(base / stat_file), {inactive: "inactive"}).get("inactive", 0)
+        working = max(0, usage - reclaimable)
+        return {"cgroup_limit_kib": limit // 1024, "cgroup_available_kib": max(0, limit - working) // 1024}
+    return {}
+
+
+def bound_by_cgroup(mem: dict[str, int], cgroup: dict[str, int]) -> dict[str, int]:
+    """``mem`` (``mem_total_kib`` / ``mem_available_kib`` from /proc/meminfo) with each figure
+    bounded by the cgroup's, which is kept beside it; ``mem`` unchanged with no cgroup limit."""
+    if not cgroup:
+        return dict(mem)
+    out = {**mem, **cgroup}
+    for key, bound in (("mem_total_kib", "cgroup_limit_kib"), ("mem_available_kib", "cgroup_available_kib")):
+        out[key] = min(mem[key], cgroup[bound]) if key in mem else cgroup[bound]
+    return out
 
 
 _PSI_ROOT = Path("/proc/pressure")
