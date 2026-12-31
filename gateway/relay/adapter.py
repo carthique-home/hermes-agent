@@ -39,6 +39,7 @@ from gateway.relay.egress import (
     log_decline,
 )
 from gateway.relay.inbound_admission import admit_relay_delivery, mark_configured_bot
+from gateway.relay.obligation_replay import RELAY_NOT_CONNECTED
 from gateway.relay.media import RelayMediaClient
 from gateway.relay.transport import RelayCredentialsMissing, RelayTransport
 from datetime import UTC, datetime
@@ -150,6 +151,17 @@ class RelayAdapter(RelayAuthLifecycleMixin, RelayDiscordInteractionMixin, BasePl
     # The connector splits to max_message_length (never pre-truncate); its result cannot report a lost chunk.
     splits_long_messages = True
     reports_partial_delivery = False
+
+    @staticmethod
+    def _is_retryable_error(error: Optional[str]) -> bool:
+        """A send the transport refused because it had no socket (RELAY_NOT_CONNECTED, its own guard,
+        before any frame) is retried as it was: nothing was written, so the same send cannot
+        duplicate, and the socket is usually back within seconds. Unretried it fell through to the
+        plain-text fallback — a reply sent while the connector restarted for a deploy reached Slack as
+        "(Response formatting failed, plain text:)" (found live). A send that still cannot go out after
+        the retries stays a failed ledger row, which the relay replays when it reconnects
+        (obligation_replay). "relay transport closed" is not retried: that is this gateway stopping."""
+        return str(error or "") == RELAY_NOT_CONNECTED or BasePlatformAdapter._is_retryable_error(error)
 
     def __init__(
         self,
