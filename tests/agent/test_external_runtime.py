@@ -323,6 +323,29 @@ def test_bot_protocol_only_in_the_canonical_bot_chat(monkeypatch):
     assert external_runtime._bot_protocol(SimpleNamespace(_session_title_hint="")) == ""
 
 
+@pytest.mark.parametrize("title,expect", [
+    ("Group: room-7f3a", "room-7f3a"),               # a room member's session: its room's id
+    ("Group: room-7f3a ", "room-7f3a"),
+    ("Group: Weekend plans", ""),                    # a legacy Desktop group: a display name, no room id
+    ("Group: ", ""),
+    ("Bot Chat", ""),
+    ("Groups: room-7f3a", ""),
+    ("", ""),
+])
+def test_a_turn_knows_its_group_chat_only_from_a_room_member_s_session(title, expect):
+    assert external_runtime._room_of(SimpleNamespace(_session_title_hint=title)) == expect
+
+
+def test_the_request_carries_the_turn_s_room(tmp_path):
+    p = _register(_Provider())
+    agent = _make_agent(tmp_path)
+    agent._session_title_hint = "Group: room-7f3a"
+    _run(agent, RUNTIME)
+    agent._session_title_hint = "a chat"
+    _run(agent, RUNTIME, "again")
+    assert [r.room_id for r in p.requests] == ["room-7f3a", ""]
+
+
 @pytest.mark.parametrize("content,expect", [
     ("plain", "plain"),
     ([{"type": "text", "text": "a"}, {"type": "image_url", "image_url": {}}, {"type": "input_text", "text": "b"}], "a\nb"),

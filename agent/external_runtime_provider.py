@@ -160,6 +160,9 @@ class RuntimeTurnRequest:
     #: (SOUL.md), memory and user profile, and the skills index; "" when there is none. A provider
     #: gives it to a fresh external session once, as standing context (a resumed one already has it).
     context: str = ""
+    #: The Group Chat this turn is in: a room member's session (``Group: <room_id>``) carries its room's
+    #: id; "" for every other turn. A provider may run a group's members together (one agent per room).
+    room_id: str = ""
 
 
 @dataclass

@@ -346,6 +346,25 @@ def _session_title(agent: Any) -> str:
         return ""
 
 
+def _room_of(agent: Any) -> str:
+    """The Group Chat a turn is in (:attr:`RuntimeTurnRequest.room_id`): a room member's session is titled
+    ``Group: <room_id>`` (``tui_gateway.hosted_room_driver.room_session_title``). A legacy Desktop group
+    session put the room's display name there instead, which is no room id: "" for it, as for any other."""
+    title = _session_title(agent)
+    if not title.startswith("Group: "):
+        return ""
+    try:
+        from gateway.hosted_rooms import _room_id
+        from persistence.gateway.hosted_rooms import HostedRoomError
+
+        return _room_id(title.removeprefix("Group: ").strip())
+    except HostedRoomError:
+        return ""
+    except Exception:
+        logger.debug("external runtime: room id unavailable", exc_info=True)
+        return ""
+
+
 def _bot_protocol(agent: Any) -> str:
     """Bot Mode's protocol, in exactly the sessions the system prompt would carry it (the canonical Bot Chat)."""
     try:
@@ -522,6 +541,7 @@ def run_external_runtime_turn(agent: Any, *, user_message: Any, messages: list[d
             user_content=_content_parts(user_message) if provider.accepts_attachments else (),
             history=tuple(_prior_history(messages, current_turn_user_idx)),
             context=_hermes_context(agent),
+            room_id=_room_of(agent),
         )
         turn, failure = _provider_turn(provider, request, host, name)
     if failure is not None:
