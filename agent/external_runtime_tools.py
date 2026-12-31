@@ -50,10 +50,13 @@ LOCAL_KEY_HEADER = "X-Hermes-Runtime-Key"
 #: MCP protocol revisions served: the client's own when it is one of them.
 PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 SERVER_INFO = {"name": "hermes", "title": "Hermes", "version": "1"}
+#: Names only what every published set keeps: a provider withholds tools from it (publish's exclude —
+#: a runtime with its own subagents is not given delegate_task), and naming one it lacks sent an agent
+#: looking for it. tools/list is what this session actually has.
 INSTRUCTIONS = (
-    "Hermes's own tools for the conversation you are in: memory, skills, the person's task board, "
-    "scheduling, messaging, asking the person a question, delegating, and the integrations Hermes "
-    "has. Use them where your own tools do not reach. They run only while you are answering a turn.")
+    "Hermes's own tools for the conversation you are in — memory, skills, the person's task board, "
+    "scheduling, messaging, asking the person a question; tools/list says exactly which you have. Use "
+    "them where your own tools do not reach. They run only while you are answering a turn.")
 _KEY_FILE = "runtime_tools.key"
 _REGISTRY_DIR = "runtime_tools"
 _lock = threading.Lock()
