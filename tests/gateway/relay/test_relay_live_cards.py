@@ -137,6 +137,44 @@ class TestDraftOp:
         assert result.message_id == "1723600000.1"
 
 
+    def test_a_reply_after_streamed_commentary_seals_on_top_of_the_stream(self, loop):
+        """Found live on Iris: the stream held the commentary and the reply's start, the turn-final
+        was the reply alone, the connector refused the rewrite and the reply was posted twice."""
+        adapter, stub = _connected_adapter()
+        shown = "I'll look it up through the browser.\n\nToday is Wednesday, December 30, and"
+        loop.run_until_complete(adapter.send_draft(chat_id="C1", draft_id=7, content=shown))
+        result = loop.run_until_complete(adapter.send(
+            "C1", "Today is Wednesday, December 30, and the high is 57°F.", reply_to=None))
+        assert result.success
+        assert [s["op"] for s in stub.sent] == ["draft", "draft"]           # sealed, nothing posted anew
+        final = stub.sent[-1]
+        assert final["final"] is True
+        assert final["content"] == ("I'll look it up through the browser.\n\n"
+                                    "Today is Wednesday, December 30, and the high is 57°F.")
+
+    @pytest.mark.parametrize("shown,final,sealed", [
+        ("Checking.\n\nIt is 391.", "It is 391.", "Checking.\n\nIt is 391."),          # already all shown
+        ("Checking the forecast now.", "Rain tomorrow.", "Rain tomorrow."),           # a rewrite: as it is
+        ("hel", "hello", "hello"),                                                     # plain growth
+        ("Done.", ". Next", ". Next"),                                                # a 1-char overlap is no join
+        ("", "anything", "anything"),
+    ])
+    def test_seal_text(self, shown, final, sealed):
+        from gateway.relay.adapter import _seal_text
+        assert _seal_text(shown, final) == sealed
+
+    def test_commentary_the_stream_already_shows_is_not_posted_again(self, loop):
+        adapter, stub = _connected_adapter()
+        loop.run_until_complete(adapter.send_draft(chat_id="C1", draft_id=7,
+                                                   content="Let me check the browser. "))
+        shown = loop.run_until_complete(adapter.send(
+            "C1", "Let me check the browser.", reply_to=None, metadata={"_interim_send": True}))
+        other = loop.run_until_complete(adapter.send(
+            "C1", "Still working…", reply_to=None, metadata={"_interim_send": True}))
+        assert shown.success and other.success
+        assert [s["op"] for s in stub.sent] == ["draft", "send"]           # only the new interim text
+        assert stub.sent[-1]["content"] == "Still working…"
+
     def test_draft_state_clears_after_seal(self, loop):
         adapter, stub = _connected_adapter()
         loop.run_until_complete(

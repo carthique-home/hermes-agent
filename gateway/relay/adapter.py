@@ -49,6 +49,32 @@ _PERMANENT_REFUSALS = frozenset({'permission_denied', 'invalid_params', 'admissi
                                  'profile_mismatch', 'not_found'})
 
 
+def _seal_text(shown: str, final: str) -> str:
+    """The text a stream-is-the-message stream is sealed with: what it already shows, with the
+    rest of the turn-final after it.
+
+    The stream grew from every text segment of the turn (commentary before tool calls, then the
+    reply), but the turn-final is the reply alone, so sealing with it was a rewrite the connector
+    refused ("stream prefix mismatch") and the reply was posted a second time (found live on Iris).
+    The reply's start usually already streams at the stream's end: it is joined on that overlap, so
+    nothing shows twice. A final the stream already contains changes nothing; one that extends it
+    is used as is; and one that does neither is a rewrite of the stream, sealed as it is (a
+    connector that cannot rewrite refuses it, and the final is then sent as before)."""
+    if not shown or final.startswith(shown):
+        return final
+    if final.strip() and final.strip() in shown:
+        return shown
+    # An overlap of a few characters (a space, a full stop) is a coincidence, not the reply's start.
+    least = min(_SEAL_MIN_OVERLAP, len(final))
+    for k in range(min(len(shown), len(final)), max(least, 1) - 1, -1):
+        if shown.endswith(final[:k]):
+            return shown + final[k:]
+    return final
+
+
+_SEAL_MIN_OVERLAP = 12
+
+
 class _MediaNotDelivered(NamedTuple):
     """The send_media lane was available but a local file never reached the platform."""
     reason: str
@@ -176,6 +202,9 @@ class RelayAdapter(RelayAuthLifecycleMixin, RelayDiscordInteractionMixin, BasePl
         # per-turn identity), NOT bare chat: parallel turns in one DM are distinct
         # streams (per-chat keying merged three concurrent turns).
         self._open_draft_by_chat: dict[str, int] = {}
+        # draft_key -> the text the open stream shows (its last frame's content): what a
+        # turn-final seals on top of, and what commentary sent beside it already shows.
+        self._open_draft_text: dict[str, str] = {}
         # draft_key -> draft_id of the most recently SEALED stream (mirror of the
         # connector's sealed-key tombstone): post-seal stragglers must neither
         # re-arm interception nor re-open a stream.
@@ -543,6 +572,9 @@ class RelayAdapter(RelayAuthLifecycleMixin, RelayDiscordInteractionMixin, BasePl
             # keep interception armed.
             return SendResult(success=False, error=f"draft transport error: {e}")
         if result.get("success"):
+            if self._open_draft_by_chat.get(chat_key) == draft_id:
+                self._open_draft_text[chat_key] = content
+                self._evict_oldest(self._open_draft_text)
             return SendResult(success=True)
         if result.get("ambiguous"):
             # Ack lost (transport timeout, returned rather than raised): same
@@ -564,6 +596,7 @@ class RelayAdapter(RelayAuthLifecycleMixin, RelayDiscordInteractionMixin, BasePl
         # seal on a stream the connector just declared unusable.
         if self._open_draft_by_chat.get(chat_key) == draft_id:
             self._open_draft_by_chat.pop(chat_key, None)
+            self._open_draft_text.pop(chat_key, None)
         # P5(b): carry the structured body. The stream consumer reads a bare
         # draft failure as "draft transport unusable", disables drafts, and
         # falls through to a plain send — a second op against the chat the
@@ -589,6 +622,8 @@ class RelayAdapter(RelayAuthLifecycleMixin, RelayDiscordInteractionMixin, BasePl
         if draft_key is None:
             draft_key = self._draft_key(str(chat_id), metadata)
         draft_id = self._open_draft_by_chat.pop(draft_key)
+        shown = self._open_draft_text.pop(draft_key, "")
+        content = _seal_text(shown, content)
         # Tombstone BEFORE the transport call: whatever the ack says, this draft_id
         # must never be re-armed by a straggler frame.
         self._sealed_draft_by_chat[draft_key] = draft_id
@@ -624,6 +659,8 @@ class RelayAdapter(RelayAuthLifecycleMixin, RelayDiscordInteractionMixin, BasePl
                 result = await _attempt()
         except asyncio.CancelledError:
             self._open_draft_by_chat[draft_key] = draft_id
+            if shown:
+                self._open_draft_text[draft_key] = shown
             if self._sealed_draft_by_chat.get(draft_key) == draft_id:
                 self._sealed_draft_by_chat.pop(draft_key, None)
             raise
@@ -663,9 +700,14 @@ class RelayAdapter(RelayAuthLifecycleMixin, RelayDiscordInteractionMixin, BasePl
         to a plain send (the orphaned stream is sealed connector-side). Interim sends
         (commentary, tail flush, lifecycle acks) never seal.
         """
-        if interim:
-            return None
         key = self._match_open_draft(str(chat_id), metadata)
+        if interim:
+            # Commentary the open stream already shows (a stream-is-the-message chat streams it
+            # before the tool call that makes it commentary): a second copy beside it is noise.
+            shown = self._open_draft_text.get(key or "", "")
+            if key is not None and content.strip() and content.strip() in shown:
+                return SendResult(success=True)
+            return None
         if key is None:
             return None
         seal = await self._seal_open_draft(chat_id, content, metadata, draft_key=key)
