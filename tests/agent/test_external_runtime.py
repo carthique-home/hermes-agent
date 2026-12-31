@@ -301,6 +301,22 @@ def test_streaming_reaches_the_agent_s_callbacks_and_survives_a_broken_hook():
                     ("done", "cell", "boom"), ("interim", "thinking…")]
 
 
+def test_text_before_a_tool_call_is_sealed_as_its_own_segment_as_the_native_loop_does():
+    """Found live over Iris: commentary and reply grew one Slack draft, which the final reply (only
+    what followed the last tool) did not match, so the answer was posted twice."""
+    seen = []
+    host, agent = _host(_fire_stream_delta=lambda t: seen.append(("text", t)),
+                        stream_delta_callback=lambda t: seen.append(("display", t)), _touch_activity=lambda *_: None)
+    host.emit_tool("t0", "cell", "started")              # nothing streamed yet: nothing to seal
+    host.emit_text("Let me check. ")
+    host.emit_tool("t1", "cell", "started")
+    host.emit_tool("t1", "cell", "completed", detail="2")
+    host.emit_tool("t2", "cell", "started")              # no text since the last seal
+    host.emit_text("It is 2.")
+    assert seen == [("text", "Let me check. "), ("display", None), ("text", "It is 2.")]
+    assert agent._stream_needs_break is True
+
+
 def test_interrupt_is_visible_to_the_provider_and_consumed():
     class Interruptible(_Provider):
         def run_turn(self, request, host):

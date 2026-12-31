@@ -130,12 +130,32 @@ class _ExternalRuntimeHost(RuntimeHost):
         self._plan_ids = 0
         self._reasoning_open = False
         self._steered = False
+        #: Text streamed since the last tool boundary, which the next tool call seals.
+        self._segment_open = False
 
     def emit_text(self, delta: str) -> None:
         if isinstance(delta, str) and delta:
             _call_guarded(getattr(self._agent, "_touch_activity", None), "_touch_activity raised",
                           f"external runtime {self._provider}: text")
             _call_guarded(getattr(self._agent, "_fire_stream_delta", None), "_fire_stream_delta raised", delta)
+            self._segment_open = True
+
+    def _seal_segment(self) -> None:
+        """The native loop's tool boundary (``agent/turn_tool_round``): what streamed before a tool call is
+        commentary, sealed as its own segment, and the reply that follows starts a new one. Unsealed, a
+        surface that streams drafts (Slack through Iris) grew one draft from commentary and reply alike,
+        which the final reply then failed to match, so the answer was posted twice (found live)."""
+        if not self._segment_open:
+            return
+        self._segment_open = False
+        callback = getattr(self._agent, "stream_delta_callback", None)
+        if callback is not None:
+            # Display only: the TTS stream callback must never get None (its end of stream).
+            _call_guarded(callback, "stream_delta_callback raised", None)
+        try:
+            self._agent._stream_needs_break = True   # one paragraph break before the reply's first text
+        except AttributeError:
+            pass
 
     def emit_tool(self, tool_id: str, title: str, status: str, *, detail: str = "",
                   args: Optional[Mapping[str, Any]] = None) -> None:
@@ -144,6 +164,7 @@ class _ExternalRuntimeHost(RuntimeHost):
         _call_guarded(getattr(self._agent, "_touch_activity", None), "_touch_activity raised",
                       f"external runtime {self._provider}: tool {status}")
         if status == "started":
+            self._seal_segment()
             # The native loop's order: the call is being generated, then it starts.
             _call_guarded(getattr(self._agent, "tool_gen_callback", None), "tool_gen_callback raised", name)
             _call_guarded(getattr(self._agent, "tool_progress_callback", None), "tool_progress_callback raised",
