@@ -1,0 +1,22 @@
+tests/gateway/test_lifecycle_memory_cgroup.py
+  s_dfa659900be928::t_d433e7b3988688 1-68
+gateway/lifecycle_ledger.py
+  s_dfa659900be928::t_e65716bac6574e 69-74,79,85-129
+  s_dfa659900be928::t_2f6dbea8473a75 130-131
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.24",
+  "base_commit_sha": "57f38d9138c7b9258e7de2c8a6b45c33706a1337",
+  "prompts": {},
+  "sessions": {
+    "s_dfa659900be928": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "86299d5c-c65a-47d3-9d12-162eec34e668",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Karthik Shankar <kashankar@paloaltonetworks.com>"
+    }
+  }
+}
