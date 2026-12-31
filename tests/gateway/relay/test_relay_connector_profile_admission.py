@@ -188,6 +188,10 @@ async def test_multiplexed_gateway_admits_a_connector_stamped_profile_into_its_o
     turns = _stub_turns(runner, monkeypatch)
     try:
         await initialize_gateway_runtime(runner)
+        # A serving gateway (start() sets it once every platform is up): an unserved profile's frame is
+        # refused at once. While a gateway still starts, such a refusal waits for it to serve first
+        # (gateway.relay.inbound_admission, test_relay_admission_startup.py).
+        runner._running = True
         default_authority = runner.session_authorities.for_home(root)
         work_authority = runner.session_authorities.for_home(work)
         async with _relay(runner) as (send, outgoing, _adapter):

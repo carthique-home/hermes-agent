@@ -8,6 +8,28 @@ from persistence.core.errors import AuthorityRefusal
 
 logger = logging.getLogger("gateway.relay.adapter")
 
+#: How long a delivery refused while the gateway is still starting waits for it to serve, to be admitted
+#: once more. The relay connects while the gateway still reserves its profiles' homes and builds their
+#: authorities, and the connector replays its buffer at once: admitted before that, a delivery is refused
+#: ``profile_mismatch`` — a permanent refusal, so ACKed and lost (found live: a Slack DM sent to Iris while
+#: Hermes restarted got no answer and no error). Once the gateway serves, the same refusal is final.
+STARTUP_WAIT_S = 120.0
+
+
+async def _served_after_waiting(runner) -> bool:
+    """True when *runner* was still starting (``_running`` False, not ``_draining``) and began serving
+    within STARTUP_WAIT_S; False when it already served, is stopping, never got there, or has no
+    lifecycle flags (an embedding, a test double)."""
+    if getattr(runner, "_running", True) or getattr(runner, "_draining", False):
+        return False
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + STARTUP_WAIT_S
+    while not getattr(runner, "_running", False) and not getattr(runner, "_draining", False):
+        if loop.time() >= deadline:
+            return False
+        await asyncio.sleep(0.25)
+    return bool(getattr(runner, "_running", False))
+
 
 def mark_configured_bot(adapter, source):
     """Mark *source* as a bot when the operator listed its sender in the relay's ``bot_users``. The wire
@@ -67,6 +89,12 @@ async def _admit(adapter, runner, event):
             return
         if exc.reason not in _PERMANENT_REFUSALS:
             raise
+        if exc.reason == 'profile_mismatch' and await _served_after_waiting(runner):
+            # Refused only because the gateway was still starting: once more, now that it serves (off
+            # the reader, in this chat's lane, so other chats and frames flow on meanwhile).
+            logger.info("relay inbound for %s chat=%s refused while the gateway started; admitting it again",
+                        event.source.platform.value, event.source.chat_id)
+            return await _admit(adapter, runner, event)
         logger.warning("relay inbound refused (%s) for %s chat=%s; acknowledged, not replayed",
                        exc.reason, event.source.platform.value, event.source.chat_id)
         return
