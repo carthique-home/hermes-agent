@@ -490,9 +490,13 @@ def _consume_interrupt(agent: Any, active: bool) -> tuple[bool, Any, Optional[st
 def _result(agent: Any, messages: list[dict[str, Any]], *, final_response: str, completed: bool, error: Any,
             interrupt: tuple[bool, Any, Optional[str]], api_calls: int, **extra: Any) -> dict[str, Any]:
     user_interrupted, interrupt_message, leftover_steer = interrupt
+    # An error the person did not cause by stopping the turn is a FAILED turn, as on the native loop:
+    # the gateway then never suppresses the final send as "already streamed" and closes the turn.
+    failed = bool(error) and not user_interrupted
     return {
         "final_response": final_response, "messages": messages, "api_calls": api_calls,
         "completed": completed, "partial": not completed, "interrupted": user_interrupted,
+        **({"failed": True} if failed else {}),
         **({"interrupt_message": interrupt_message} if interrupt_message else {}),
         **({"pending_steer": leftover_steer} if leftover_steer else {}),
         "error": error, **extra,
@@ -599,15 +603,24 @@ def _finish_turn(agent: Any, messages: list[dict[str, Any]], turn: RuntimeTurnRe
     # resume an external session the person's history no longer shows.
     if changed and (durable or not state):
         _write_runtime_state(agent, name, state)
+    interrupted = interrupt[0] or turn.interrupted
     completed = not turn.interrupted and turn.error is None
-    shown = final if final or completed else (turn.error or "")
+    if turn.error and not interrupted:
+        # What the turn delivered AND why it stopped, as the native loop words a failed turn
+        # (turn_recovery._with_delivered_partial). Showing only the text hid the failure: found live,
+        # a turn that ran out its time answered with its last line and nothing to say it had stopped.
+        from agent.turn_recovery import _with_delivered_partial
+
+        shown, _ = _with_delivered_partial(str(turn.error), str(turn.error), final)
+    else:
+        shown = final if final or completed else (turn.error or "")
     if not durable and getattr(agent, "_session_db", None) is not None:
         logger.warning("external runtime %s turn was delivered but could NOT be persisted (session=%s)",
                        name, getattr(agent, "session_id", None))
     # The agent is the sole persister of this turn's rows (as on the codex path): a gateway re-write
     # would insert the user's row a second time.
     return _result(agent, messages, final_response=shown, completed=completed, error=turn.error,
-                   interrupt=(interrupt[0] or turn.interrupted, interrupt[1], interrupt[2]), api_calls=1,
+                   interrupt=(interrupted, interrupt[1], interrupt[2]), api_calls=1,
                    agent_persisted=True, external_runtime=name,
                    **({"usage": dict(turn.usage)} if turn.usage else {}))
 

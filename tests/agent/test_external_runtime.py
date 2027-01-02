@@ -257,6 +257,36 @@ def test_a_runtime_error_is_reported_not_raised(tmp_path):
     result = _run(_make_agent(tmp_path), RUNTIME)
     assert result["completed"] is False and result["error"] == "agent stopped"
     assert result["final_response"] == "agent stopped"
+    assert result["failed"] is True
+
+
+def test_a_failed_turn_shows_what_it_said_and_why_it_stopped(tmp_path):
+    """Found live: a turn that ran out its time answered with its last line and nothing to say it had
+    stopped, and a streamed one would have been suppressed as already delivered. A failed turn is
+    worded as the native loop's (delivered text, then the error) and marked failed, so the gateway
+    sends it; the error stays distinct from the reply (the retention contract)."""
+    _register(_Provider(reply="Let me hand the browser over to you.",
+                        error="worker-1 could not complete the turn (TimeoutError: did not finish within 1800s)"))
+    result = _run(_make_agent(tmp_path), RUNTIME)
+    assert result["failed"] is True and result["completed"] is False
+    assert result["final_response"] == ("Let me hand the browser over to you.\n\n"
+                                        "worker-1 could not complete the turn (TimeoutError: did not finish within 1800s)")
+    assert result["error"] != result["final_response"]
+
+
+def test_a_turn_the_person_stopped_is_not_a_failure(tmp_path):
+    _register(_Provider(reply="partial", error="stopped mid-call", interrupted=True))
+    result = _run(_make_agent(tmp_path), RUNTIME)
+    assert result["final_response"] == "partial" and "failed" not in result
+    assert result["interrupted"] is True
+
+
+@pytest.mark.parametrize("provider", [None, _Provider(raises=RuntimeError("socket closed"))])
+def test_a_refused_or_faulted_turn_is_a_failure(tmp_path, provider):
+    if provider is not None:
+        _register(provider)
+    result = _run(_make_agent(tmp_path), RUNTIME)
+    assert result["failed"] is True and result["final_response"] == result["error"]
 
 
 # ── the host ─────────────────────────────────────────────────────────────────
